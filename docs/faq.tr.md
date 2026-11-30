@@ -79,6 +79,13 @@ Docker Hub'ı proxy'ler ve birinin üzerinden çektiği tag'lere hizmet verir
 Varsayılan `mode=min` (yalnız son stage). Bu kit hep `mode=max` koyar — kendi komutunuzu
 yazdıysanız export bayrağını kontrol edin.
 
+**Self-hosted düz-HTTP bir registry nasıl kullanılır (`insecure-registries`)?**
+Loopback (`127.0.0.0/8`) Docker tarafından zaten insecure kabul edilir; bu nedenle
+`127.0.0.1:5000` ve `127.0.0.1:5001` ek ayar gerektirmez. Loopback dışındaki düz-HTTP
+bir self-hosted registry için (mümkünse TLS tercih edin) yerelde `/etc/docker/daemon.json`
+içine `"insecure-registries": ["registry.internal:5000"]` ekleyin ve GitLab CI'da
+`docker:28-dind` servisine `command: ["--insecure-registry=registry.internal:5000"]` verin.
+
 **Birden çok upstream için mirror gerekiyor (ghcr.io, quay.io, …)?**
 Stok pull-through cache tam olarak tek registry'yi proxy'ler. Çoklu upstream veya
 ekip-geneli caching için [Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)

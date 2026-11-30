@@ -84,6 +84,13 @@ see the "Limits" section in [registry-mirror.md](registry-mirror.md).
 Default is `mode=min` (final stage only). This kit always sets `mode=max` — if you wrote
 your own command, check the export flag.
 
+**How do I use a plain-HTTP self-hosted registry (`insecure-registries`)?**
+Loopback (`127.0.0.0/8`) is already treated as insecure by Docker, so `127.0.0.1:5000`
+and `127.0.0.1:5001` work without extra config. For a non-loopback self-hosted registry
+over plain HTTP (prefer TLS whenever possible), add `"insecure-registries": ["registry.internal:5000"]`
+to `/etc/docker/daemon.json` locally and pass `command: ["--insecure-registry=registry.internal:5000"]`
+to the `docker:28-dind` service in GitLab CI.
+
 ## Script issues
 
 **`setup-wsl.ps1` says it needs elevation.**

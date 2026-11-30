@@ -47,11 +47,44 @@ t "registry login is skipped on pull requests" \
 
 # --- registry backend (GitLab): same policy -------------------------------------
 
+base_block="$(awk '/^\.build-base:/ { f=1; next } f && /^[a-z.]/ { exit } f { print }' "$GITLAB")"
+gitlab_txt="$(cat "$GITLAB")"
+
 t "MR build imports the cache" assert_contains "$mr_block" "cache-from"
 no_mr_export() { [[ "$mr_block" != *cache-to* ]]; }
 t "MR build never exports the cache" no_mr_export
+no_mr_push() { [[ "$mr_block" != *--push* ]]; }
+t "MR build never pushes images" no_mr_push
+no_mr_write_creds() { [[ "$mr_block" != *CI_REGISTRY_PASSWORD* ]]; }
+t "MR build does not use write-scoped CI_REGISTRY_PASSWORD" no_mr_write_creds
+no_base_login() { [[ "$base_block" != *"docker login"* ]]; }
+t "GitLab .build-base does not log in with write credentials" no_base_login
+t "default-branch build authenticates before push/export" \
+  assert_contains "$default_block" "docker login"
 t "default-branch build refreshes the shared cache" \
   assert_contains "$default_block" "cache-to"
+
+distinct_gitlab_digests() {
+  local cli_digest dind_digest
+  cli_digest="$(awk '/^[[:space:]]*image:/ { sub(/.*@/, "", $2); print $2; exit }' "$GITLAB")"
+  dind_digest="$(awk '/dind@sha256:/ { sub(/.*@/, "", $0); gsub(/[[:space:]"\x27]+$/, "", $0); print; exit }' "$GITLAB")"
+  [[ "$cli_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$dind_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ "$cli_digest" != "$dind_digest" ]]
+}
+t "GitLab CLI and DinD images use distinct verified digests" distinct_gitlab_digests
+t "GitLab CI sets DOCKER_HOST for DinD TLS" assert_contains "$gitlab_txt" "DOCKER_HOST"
+t "GitLab CI sets DOCKER_TLS_VERIFY" assert_contains "$gitlab_txt" "DOCKER_TLS_VERIFY"
+t "GitLab CI sets DOCKER_CERT_PATH" assert_contains "$gitlab_txt" "DOCKER_CERT_PATH"
+t "GitLab CI pins BuildKit builder image by digest" \
+  assert_contains "$gitlab_txt" "moby/buildkit:buildx-stable-1@sha256:"
+t "GitLab CI passes --driver-opt for BuildKit builder" \
+  assert_contains "$gitlab_txt" "--driver-opt"
+
+t "docs/faq.md documents insecure-registries" \
+  assert_contains "$(cat "$HERE/../docs/faq.md")" "insecure-registries"
+t "docs/faq.tr.md documents insecure-registries" \
+  assert_contains "$(cat "$HERE/../docs/faq.tr.md")" "insecure-registries"
 
 # --- gha backend: platform isolation + documented write restrictions ------------
 
