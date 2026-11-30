@@ -4,26 +4,39 @@
 # <registry>/<group>/<project>:buildcache and log in once locally.
 # Requires a runner with the docker executor and privileged: true (for dind).
 #
-# Two jobs on one base (GitLab `rules` cannot carry per-rule `script`):
-#   * default branch -> imports AND refreshes the shared buildcache ref
-#   * merge requests -> import only, so a broken MR can never poison main's cache
+# Security / runner isolation:
+#   * privileged: true DinD on untrusted MRs should run only on ephemeral,
+#     single-use runners (or rootless DinD).
+#   * Run `build:default-branch` on a protected runner so write-scoped registry
+#     credentials ($CI_REGISTRY_PASSWORD) and `:buildcache` refreshes stay
+#     isolated from untrusted MR pipelines.
 #
-# Images are digest-pinned (supply-chain hardening) — bump tag+digest together.
+# Two jobs on one base (GitLab `rules` cannot carry per-rule `script`):
+#   * default branch -> logs in with write creds, imports AND refreshes :buildcache, pushes image
+#   * merge requests -> build-only (no --push, no --cache-to, no write credentials);
+#                       optionally set read-only Deploy Token vars REGISTRY_READ_USER /
+#                       REGISTRY_READ_TOKEN (`read_registry`) to pull a private :buildcache.
+#
+# Images are digest-pinned (supply-chain hardening) — bump tag+digest together via
+# `docker buildx imagetools inspect <image>`.
 stages:
   - build
 
 variables:
   DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_HOST: "tcp://docker:2376"
+  DOCKER_TLS_VERIFY: "1"
+  DOCKER_CERT_PATH: "$DOCKER_TLS_CERTDIR/client"
+  BUILDKIT_IMAGE: "moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c"
 
 .build-base:
   stage: build
-  image: docker:27@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+  image: docker:28-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d
   services:
-    - docker:27-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    - name: docker:28-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac
+      alias: docker
   before_script:
-    # --password-stdin: keep the secret out of the process list / logs.
-    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
-    - docker buildx create --use --name kitbuilder
+    - docker buildx create --use --name kitbuilder --driver docker-container --driver-opt "image=$BUILDKIT_IMAGE"
   after_script:
     - docker buildx rm kitbuilder || true
 
@@ -33,6 +46,8 @@ build:default-branch:
     IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA
     CACHE_REF: $CI_REGISTRY_IMAGE:buildcache
   script:
+    # --password-stdin: keep the secret out of the process list / logs.
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - >
       docker buildx build
       --file ./Dockerfile
@@ -47,19 +62,20 @@ build:default-branch:
 build:merge-request:
   extends: .build-base
   variables:
-    IMAGE: $CI_REGISTRY_IMAGE:mr-$CI_MERGE_REQUEST_IID
     CACHE_REF: $CI_REGISTRY_IMAGE:buildcache
   script:
+    - |
+      if [ -n "${REGISTRY_READ_USER:-}" ] && [ -n "${REGISTRY_READ_TOKEN:-}" ]; then
+        echo "$REGISTRY_READ_TOKEN" | docker login -u "$REGISTRY_READ_USER" --password-stdin "$CI_REGISTRY"
+      fi
     - >
       docker buildx build
       --file ./Dockerfile
       --cache-from type=registry,ref=$CACHE_REF
-      --push
-      -t "$IMAGE"
       .
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 # Notes:
-# - If your registry is self-hosted over plain HTTP, add it to dind's
-#   insecure-registries (see docs/faq.md).
+# - If your registry is self-hosted over plain HTTP, configure DinD's
+#   insecure-registries (see the `insecure-registries` Q&A in docs/faq.md).
