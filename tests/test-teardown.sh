@@ -18,6 +18,7 @@ source "$HERE/lib.sh"
 
 TEARDOWN="$HERE/../setup/teardown.sh"
 WSL2_REL='5.15.167.4-microsoft-standard-WSL2'
+REAL_RM="$(command -v rm 2>/dev/null || echo rm)"
 
 # Stable seam paths (KIT_WSLCONFIG / KIT_DOCKER_DATA_ROOT) — independent of
 # per-run sandboxes so tests can pre-seed backups / data dirs.
@@ -38,13 +39,18 @@ printf '%s\n' "sudo $*" >> "$STUB_LOG"
 exec "$@"
 EOF
   "$REAL_CHMOD" +x "$SB_BIN/sudo"
-  for c in systemctl apt-get docker gpasswd groupdel rm cp rmdir; do stub_cmd "$c" ''; done
+  for c in systemctl apt-get docker gpasswd groupdel rm cp rmdir du; do stub_cmd "$c" ''; done
   # optional per-run stubs: TD_EXTRA_STUBS=("name=canned stdout" ...)
   local spec
   for spec in ${TD_EXTRA_STUBS[@]+"${TD_EXTRA_STUBS[@]}"}; do
     stub_cmd "${spec%%=*}" "${spec#*=}"
   done
   TD_EXTRA_STUBS=()
+  local failc
+  for failc in ${TD_FAIL_CMDS[@]+"${TD_FAIL_CMDS[@]}"}; do
+    stub_cmd "$failc" '' 1
+  done
+  TD_FAIL_CMDS=()
   TD_OUT="$( ( export HOME="$SUITE_HOME"
               if [[ -n "${envspec:-}" ]]; then export "${envspec%%=*}"="${envspec#*=}"; fi
               bash "$TEARDOWN" "$@" </dev/null ) 2>&1 3>&1 )"
@@ -114,7 +120,7 @@ t "order: compose down runs before apt purge" reversal_order_ok
 mkdir -p "$KIT_DOCKER_DATA_ROOT"; echo x > "$KIT_DOCKER_DATA_ROOT/blob"
 td_run "KIT_YES=1" --purge-data
 t "--purge-data removes the docker data root" \
-  assert_contains "$(sandbox_calls)" "rm -rf $KIT_DOCKER_DATA_ROOT"
+  assert_contains "$(sandbox_calls)" "rm -rf -- $KIT_DOCKER_DATA_ROOT"
 t "--purge-data run still exits 0" assert_eq "0" "$TD_RC"
 
 td_run "KIT_YES=1" --restore-wslconfig
@@ -166,5 +172,77 @@ t "dry-run previews the drop-in removal" \
   assert_contains "$TD_OUT" "[DRY-RUN] sudo rm -f $KIT_TCP_DROPIN"
 t "dry-run bridge cleanup executes nothing" \
   assert_eq "0" "$(grep -c 'kit-tcp' <<<"$(sandbox_calls)" || true)"
+"$REAL_RM" -f "$KIT_TCP_DROPIN"
+
+# --- du pipefail safety on unreadable /var/lib/docker ---------------------------
+
+TD_FAIL_CMDS=("du")
+td_run "KIT_YES=1"
+t "unreadable DATA_ROOT (du rc=1) does not crash teardown" assert_eq "0" "$TD_RC"
+t "unreadable DATA_ROOT reports size unknown" assert_contains "$TD_OUT" "size unknown"
+
+TD_FAIL_CMDS=("du")
+td_run "KIT_DRY_RUN=1"
+t "unreadable DATA_ROOT (du rc=1) does not crash dry-run" assert_eq "0" "$TD_RC"
+t "unreadable DATA_ROOT dry-run completes" assert_contains "$TD_OUT" "DRY-RUN complete"
+
+# --- DATA_ROOT path validation on --purge-data ----------------------------------
+
+td_run "KIT_DOCKER_DATA_ROOT=/" --yes --purge-data
+t "unsafe DATA_ROOT=/ refused with exit 1" assert_eq "1" "$TD_RC"
+t "unsafe DATA_ROOT=/ prints refusal" assert_contains "$TD_OUT" "Refusing --purge-data"
+t "unsafe DATA_ROOT=/ executes zero mutations" assert_eq "" "$(logged_mutations)"
+
+td_run "KIT_DOCKER_DATA_ROOT=relative/path" --yes --purge-data
+t "unsafe relative DATA_ROOT refused with exit 1" assert_eq "1" "$TD_RC"
+t "unsafe relative DATA_ROOT executes zero mutations" assert_eq "" "$(logged_mutations)"
+
+td_run "KIT_DOCKER_DATA_ROOT=/var/../etc" --yes --purge-data
+t "unsafe traversal DATA_ROOT refused with exit 1" assert_eq "1" "$TD_RC"
+t "unsafe traversal DATA_ROOT executes zero mutations" assert_eq "" "$(logged_mutations)"
+
+# --- consent plan + dry-run accuracy for optional flags -------------------------
+
+td_run "KIT_DRY_RUN=1" --purge-data
+t "dry-run --purge-data consent plan warns of DELETE" \
+  assert_contains "$TD_OUT" "DELETE $KIT_DOCKER_DATA_ROOT"
+no_kept_data_hint() { [[ "$TD_OUT" != *"KEPT: docker data root"* ]]; }
+t "dry-run --purge-data does not say data root is KEPT" no_kept_data_hint
+
+td_run "KIT_DRY_RUN=1" --restore-wslconfig
+t "dry-run --restore-wslconfig consent plan mentions restore" \
+  assert_contains "$TD_OUT" "restore newest backup over $KIT_WSLCONFIG"
+no_false_restored() { [[ "$TD_OUT" != *"Restored $KIT_WSLCONFIG"* ]]; }
+t "dry-run --restore-wslconfig does not claim Restored" no_false_restored
+
+td_run "KIT_YES=1" --restore-wslconfig
+t "consented --restore-wslconfig prints Restored" assert_contains "$TD_OUT" "Restored $KIT_WSLCONFIG"
+t "consented --restore-wslconfig reminds wsl --shutdown" assert_contains "$TD_OUT" "wsl --shutdown"
+
+# --- pre-existing docker service preservation -----------------------------------
+
+mkdir -p "$KIT_STATE_DIR"
+cat > "$KIT_STATE_DIR/ownership.env" <<'EOF'
+KIT_OWNERSHIP_VERSION=1
+DOCKER_CE_PRESENT=1
+GROUP_PRESENT=1
+USER_IN_GROUP=1
+APT_REPO_PRESENT=1
+EOF
+
+td_run "KIT_YES=1"
+t "pre-existing docker: teardown exits 0" assert_eq "0" "$TD_RC"
+no_disable_docker() { [[ "$(sandbox_calls)" != *"systemctl disable"* ]]; }
+t "pre-existing docker: service is NOT disabled" no_disable_docker
+no_restart_without_bridge() { [[ "$(sandbox_calls)" != *"systemctl restart"* ]]; }
+t "pre-existing docker without bridge: no unnecessary restart" no_restart_without_bridge
+
+printf '[Service]\n' > "$KIT_TCP_DROPIN"
+td_run "KIT_YES=1"
+t "pre-existing docker with bridge removed: restarts docker" \
+  assert_contains "$(sandbox_calls)" "systemctl restart docker"
+t "pre-existing docker with bridge removed: still NOT disabled" no_disable_docker
+
+"$REAL_RM" -f "$KIT_STATE_DIR/ownership.env" "$KIT_TCP_DROPIN"
 
 suite_done "teardown"

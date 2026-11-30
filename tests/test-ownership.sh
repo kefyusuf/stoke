@@ -82,7 +82,7 @@ own_teardown_run() {
   stub_cmd uname "$WSL2_REL"
   sudo_stub
   local c
-  for c in systemctl apt-get docker gpasswd groupdel cp rmdir; do stub_cmd "$c" ''; done
+  for c in systemctl apt-get docker gpasswd groupdel cp rmdir du; do stub_cmd "$c" ''; done
   # rm passes through so the ownership record is REALLY removed; every rm
   # target is sandboxed via the KIT_* seams below.
   cat > "$SB_BIN/rm" <<EOF
@@ -147,6 +147,8 @@ t "teardown keeps the pre-existing membership" \
   bash -c '! grep -q "gpasswd" "$1"' _ "$STUB_LOG"
 t "teardown keeps the pre-existing packages" \
   bash -c '! grep -q "apt-get purge" "$1"' _ "$STUB_LOG"
+no_disable_docker() { ! grep -q "systemctl disable" "$STUB_LOG"; }
+t "teardown keeps pre-existing docker service enabled" no_disable_docker
 
 # --- re-run never overwrites the original snapshot --------------------------------
 

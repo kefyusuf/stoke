@@ -110,16 +110,39 @@ else
   warn "No ownership record at $OWNERSHIP - full reversal (install predates ownership tracking)"
 fi
 
+# --- validate opt-in destructive flags before consent ---------------------------
+if [[ "$PURGE_DATA" == "1" ]]; then
+  if [[ "$DATA_ROOT" != /* || -z "${DATA_ROOT//\//}" || "$DATA_ROOT" == *"/.." || "$DATA_ROOT" == *"/../"* ]]; then
+    warn "Refusing --purge-data on unsafe DATA_ROOT: '$DATA_ROOT' (must be an absolute, non-root path)"
+    exit 1
+  fi
+fi
+
 # --- plan + consent ---------------------------------------------------------------
-kit_consent "teardown plan (user: $TARGET_USER):
+plan="teardown plan (user: $TARGET_USER):
   - containers: compose down for cache-stack (registry + mirror)
   - docker: remove context 'kit-engine'
   - bridge: remove kit-tcp.conf drop-in + Windows 'kit-wsl' context (if present)
-  - systemd: disable docker + docker.socket
+  - systemd: disable docker + docker.socket (only if kit-installed)
   - group: remove $TARGET_USER from docker, delete the group (only if kit-created)
   - apt: purge docker-ce, CLI, containerd.io, buildx, compose plugin (only if kit-installed)
-  - files: remove $APT_LIST + $APT_KEYRING (only if kit-added)
-  KEPT unless flagged: docker data root, .wslconfig, wsl.conf systemd=true"
+  - files: remove $APT_LIST + $APT_KEYRING (only if kit-added)"
+if [[ "$PURGE_DATA" == "1" ]]; then
+  plan+=$'\n'"  - DATA PURGE (--purge-data): DELETE $DATA_ROOT (all images/layers/volumes!)"
+fi
+if [[ "$RESTORE_WSLCONFIG" == "1" ]]; then
+  plan+=$'\n'"  - .wslconfig (--restore-wslconfig): restore newest backup over $WSLCONFIG"
+fi
+kept_items=()
+[[ "$PURGE_DATA" == "0" ]] && kept_items+=("docker data root")
+[[ "$RESTORE_WSLCONFIG" == "0" ]] && kept_items+=(".wslconfig")
+kept_items+=("wsl.conf systemd=true")
+kept_joined=""
+for item in "${kept_items[@]}"; do
+  kept_joined="${kept_joined:+$kept_joined, }$item"
+done
+plan+=$'\n'"  KEPT: $kept_joined"
+kit_consent "$plan"
 
 # 1. containers (needs a reachable engine; harmless if already gone)
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
@@ -130,12 +153,18 @@ else
 fi
 
 # 2. the kit's pinned client context
-kit_run docker context rm -f kit-engine 2>/dev/null || true
+if [[ $EUID -eq 0 && "$TARGET_USER" != "root" ]]; then
+  kit_run sudo -u "$TARGET_USER" docker context rm -f kit-engine 2>/dev/null || true
+else
+  kit_run docker context rm -f kit-engine 2>/dev/null || true
+fi
 
 # 2b. windows-context bridge remnants, only if the bridge was applied.
 # The drop-in lives in the distro; the 'kit-wsl' context lives on WINDOWS,
 # reachable through interop (docker.exe) when a Windows CLI is installed.
+BRIDGE_REMOVED=0
 if [[ -f "$TCP_DROPIN" ]]; then
+  BRIDGE_REMOVED=1
   kit_run sudo rm -f "$TCP_DROPIN"
   kit_run sudo systemctl daemon-reload
   if command -v docker.exe >/dev/null 2>&1; then
@@ -145,8 +174,15 @@ if [[ -f "$TCP_DROPIN" ]]; then
   fi
 fi
 
-# 3. services
-kit_run sudo systemctl disable --now docker docker.socket 2>/dev/null || true
+# 3. services (only disable when the kit installed Docker Engine)
+if [[ "$OWN_DOCKER_CE" == 1 ]]; then
+  kit_run sudo systemctl disable --now docker docker.socket 2>/dev/null || true
+else
+  if [[ "$BRIDGE_REMOVED" == 1 ]]; then
+    kit_run sudo systemctl restart docker 2>/dev/null || true
+  fi
+  info "Docker Engine pre-existed the kit - keeping docker service enabled"
+fi
 
 # 4. group (only what the kit created)
 if [[ "$OWN_USER" == 1 ]]; then
@@ -167,6 +203,7 @@ fi
 # 6. apt repo + keyring (only if the kit added them)
 if [[ "$OWN_APT_REPO" == 1 ]]; then
   kit_run sudo rm -f "$APT_LIST" "$APT_KEYRING"
+  kit_run sudo apt-get update 2>/dev/null || true
 fi
 if [[ -n "$LEGACY_REMOVED" ]]; then
   info "Setup removed pre-existing legacy packages: $LEGACY_REMOVED"
@@ -181,7 +218,10 @@ if [[ "$RESTORE_WSLCONFIG" == "1" ]]; then
   newest="$(ls -1 "$WSLCONFIG".bak.* 2>/dev/null | sort | tail -1 || true)"
   if [[ -n "$newest" ]]; then
     kit_run cp "$newest" "$WSLCONFIG"
-    info "Restored $WSLCONFIG from $(basename "$newest")"
+    if ! kit_is_dry_run; then
+      info "Restored $WSLCONFIG from $(basename "$newest")"
+      warn "Run 'wsl --shutdown' from Windows PowerShell so the restored .wslconfig takes effect."
+    fi
   else
     warn "$WSLCONFIG: no backup found - leaving the file as is"
   fi
@@ -191,9 +231,9 @@ fi
 
 # 8. optional: docker data root
 if [[ -d "$DATA_ROOT" ]]; then
-  size="$(du -sh "$DATA_ROOT" 2>/dev/null | awk '{print $1}')"
+  size="$( (du -sh "$DATA_ROOT" 2>/dev/null || true) | awk '{print $1}' )"
   if [[ "$PURGE_DATA" == "1" ]]; then
-    kit_run sudo rm -rf "$DATA_ROOT"
+    kit_run sudo rm -rf -- "$DATA_ROOT"
   else
     info "Keeping $DATA_ROOT (${size:-size unknown}) - pass --purge-data to remove it too"
   fi
@@ -204,6 +244,17 @@ fi
 # 9. reports (left-in-place artifacts)
 if grep -qs 'systemd=true' /etc/wsl.conf 2>/dev/null; then
   info "Note: /etc/wsl.conf still has systemd=true - left in place (harmless)"
+fi
+shopt -s nullglob
+masked_units=()
+for u in /etc/systemd/system/docker-desktop*; do
+  if [[ -L "$u" && "$(readlink "$u" 2>/dev/null || true)" == "/dev/null" ]]; then
+    masked_units+=("$u")
+  fi
+done
+shopt -u nullglob
+if [[ ${#masked_units[@]} -gt 0 ]]; then
+  info "Note: protect-distro.sh masked unit(s) remain: ${masked_units[*]} (remove symlinks manually if restoring Docker Desktop integration)"
 fi
 for f in /usr/local/bin/nerdctl /usr/local/bin/buildctl /usr/local/bin/buildkitd; do
   if [[ -e "$f" ]]; then
