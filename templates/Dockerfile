@@ -10,7 +10,9 @@
 # See docs/cache-guide.md.
 
 # --- Stage 1: dependencies ----------------------------------------------------
-FROM alpine:3.24 AS deps
+# Pinned (supply-chain hardening): bump tag+digest together via
+# `docker buildx imagetools inspect alpine:3.24`.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS deps
 WORKDIR /src
 
 # TODO(your-stack): COPY ONLY your lockfile/manifests here, e.g.:
@@ -41,9 +43,10 @@ RUN --mount=type=cache,target=/tmp/kit-cache \
     echo "placeholder: compile" > build.done
 
 # --- Stage 3: final image (minimal runtime) ------------------------------------
-FROM alpine:3.24 AS final
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS final
 WORKDIR /app
 # TODO(your-stack): copy only what runtime needs:
 #   COPY --from=build /src/dist ./dist
 COPY --from=build /src/build.done .
+USER 65534:65534
 CMD ["cat", "build.done"]

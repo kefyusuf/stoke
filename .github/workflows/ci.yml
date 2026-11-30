@@ -195,6 +195,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ./templates/${{ matrix.template }}
+          target: ${{ matrix.target }}
           push: false
           load: ${{ matrix.target == 'prod' }}
           tags: kit-${{ matrix.template }}:${{ matrix.target }}
@@ -216,19 +217,49 @@ jobs:
           echo "smoke OK: $(curl -s http://127.0.0.1:3210/)"
           docker stop "kit-smoke-${{ matrix.template }}" >/dev/null
 
+  generic-template:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write   # buildkit type=gha cache export
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build generic templates/Dockerfile
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./templates/Dockerfile
+          push: false
+          load: true
+          tags: kit-generic:final
+          cache-from: type=gha,scope=kit-generic
+          cache-to: type=gha,mode=max,scope=kit-generic
+
+      - name: Smoke (generic template runs non-root)
+        run: |
+          set -euo pipefail
+          out="$(docker run --rm kit-generic:final)"
+          echo "generic smoke output: $out"
+          [[ "$out" == *"placeholder: compile"* ]]
+          uid="$(docker run --rm --entrypoint id kit-generic:final -u)"
+          [ "$uid" = "65534" ] || { echo "expected uid 65534, got $uid"; exit 1; }
+
   # Single merge-gate result: branch protection requires THIS job instead of
   # the individual lint/secrets/matrix names, so adding or renaming templates
   # never silently weakens the gate.
   ci-ok:
     if: always()
-    needs: [lint, secrets, templates]
+    needs: [lint, secrets, templates, generic-template]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Require every CI job to have passed
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "::error::one or more required CI jobs failed or were cancelled"
+          if [[ "${{ needs.lint.result != 'success' || needs.secrets.result != 'success' || needs.templates.result != 'success' || needs.generic-template.result != 'success' }}" == "true" ]]; then
+            echo "::error::one or more required CI jobs did not succeed"
             exit 1
           fi
           echo "all required CI jobs passed"
