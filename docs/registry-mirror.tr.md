@@ -4,7 +4,7 @@ Base image'lar (`alpine`, `node`, `python`, …) her geliştirici ve her CI runn
 tarafından yeniden indirilir. Pull-through mirror tek yerel kopya tutar: ilk pull
 Docker Hub'dan getirir ve cache'ler, herkes mirror'dan çeker.
 
-Bu kitteki kurulum: proxy modunda resmi `registry:2` imajı. Referans:
+Bu kitteki kurulum: proxy modunda resmi `registry:3` imajı. Referans:
 [Docker — mirror the Docker Hub library](https://docs.docker.com/docker-hub/image-library/mirror/).
 Türkçe: bu sayfa. English: [registry-mirror.md](registry-mirror.md).
 
@@ -16,17 +16,31 @@ docker compose -f cache-stack/docker-compose.mirror.yml up -d
 ```
 
 Compose dosyası [`cache-stack/config/mirror-config.yml`](../cache-stack/config/mirror-config.yml)
-dosyasını mount eder; proxy stanza'sı şudur:
+dosyasını `/etc/distribution/config.yml` yoluna mount eder; proxy stanza'sı ve 7 günlük TTL (`ttl: 168h`) şudur:
 
 ```yaml
 proxy:
   remoteurl: https://registry-1.docker.io
+  ttl: 168h
 ```
+
+Docker Hub'ın kimlik doğrulamasız pull limitlerine takılmamak için mirror container'ını başlatırken isteğe bağlı olarak `REGISTRY_PROXY_USERNAME` ve `REGISTRY_PROXY_PASSWORD` ortam değişkenlerini geçebilirsiniz.
 
 ## Docker daemon'ı ona yönlendir
 
-WSL distrosu içinde `/etc/docker/daemon.json`'ı düzenleyin
-(şablon: [`templates/daemon-mirror.json`](../templates/daemon-mirror.json)):
+WSL distrosu içinde mevcut `/etc/docker/daemon.json` ayarlarını ezmek yerine [`templates/daemon-mirror.json`](../templates/daemon-mirror.json) dosyasını mevcut yapılandırmayla birleştirin:
+
+```bash
+if [ -f /etc/docker/daemon.json ]; then
+  jq -s '.[0] * .[1]' /etc/docker/daemon.json templates/daemon-mirror.json \
+    | sudo tee /etc/docker/daemon.json.tmp >/dev/null \
+    && sudo mv /etc/docker/daemon.json.tmp /etc/docker/daemon.json
+else
+  sudo cp templates/daemon-mirror.json /etc/docker/daemon.json
+fi
+```
+
+Bu komut mevcut anahtarları koruyarak şunu ekler:
 
 ```json
 {

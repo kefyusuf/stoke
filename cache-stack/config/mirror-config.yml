@@ -1,15 +1,26 @@
-# registry:2 config — stock settings plus the proxy (pull-through cache) stanza.
+# registry:3 config (/etc/distribution/config.yml) — stock settings plus the
+# proxy (pull-through cache) stanza.
 # Reference: https://docs.docker.com/docker-hub/image-library/mirror/
+#
+# Optional Docker Hub credentials (raise anonymous pull rate limits) can be
+# passed via environment variables without editing this file:
+#   REGISTRY_PROXY_USERNAME=<dockerhub-user>
+#   REGISTRY_PROXY_PASSWORD=<dockerhub-pat>
 version: 0.1
 log:
   fields:
     service: mirror
 storage:
+  cache:
+    blobdescriptor: inmemory
   filesystem:
     rootdirectory: /var/lib/registry
   delete:
     enabled: true
 http:
   addr: :5000
+  headers:
+    X-Content-Type-Options: [nosniff]
 proxy:
   remoteurl: https://registry-1.docker.io
+  ttl: 168h
