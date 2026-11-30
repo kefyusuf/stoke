@@ -142,7 +142,11 @@ Kaynaklar: [Docker — GHA cache backend](https://docs.docker.com/build/cache/ba
 - Paylaşımlı ref zamanla büyür; ara sıra temiz bir builder'dan yeniden oluştur veya CI'yi
   dönen ref'e yönlendir (`buildcache-$(date +%Y-%m)`) ve eskileri sil.
 - Self-hosted registry'de silinen manifest alanını registry GC
-  (`registry garbage-collect`) geri kazanır.
+  (`registry garbage-collect`) geri kazanır. Kitle gelen [`cache-stack/docker-compose.registry.yml`](../cache-stack/docker-compose.registry.yml)
+  `REGISTRY_STORAGE_DELETE_ENABLED=true` ayarını açık tutar; sahipsiz kalan `mode=max` blob'larını temizlemek için:
+  ```bash
+  docker exec kit-cache-registry registry garbage-collect --delete-untagged /etc/distribution/config.yml
+  ```
 - Disk dolunca yerel temizlik: `docker builder prune`.
 
 ## Iskalama sorun giderme

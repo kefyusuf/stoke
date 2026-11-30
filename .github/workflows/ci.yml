@@ -66,6 +66,86 @@ jobs:
           print(f"{len(files)} YAML file(s) parsed")
           EOF
 
+      - name: cache-stack smoke (compose config + mirror proxy mode + registry GC)
+        run: |
+          set -euo pipefail
+          docker compose -f cache-stack/docker-compose.registry.yml config -q
+          docker compose -f cache-stack/docker-compose.mirror.yml config -q
+
+          mirror_img="$(awk '/^[[:space:]]*image:/ { print $2; exit }' cache-stack/docker-compose.mirror.yml)"
+          reg_img="$(awk '/^[[:space:]]*image:/ { print $2; exit }' cache-stack/docker-compose.registry.yml)"
+
+          cleanup() {
+            docker rm -fv stoke-ci-mirror stoke-ci-registry >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name stoke-ci-mirror \
+            -p 127.0.0.1:15001:5000 \
+            -v "$PWD/cache-stack/config/mirror-config.yml:/etc/distribution/config.yml:ro" \
+            -v /var/lib/registry \
+            --read-only --tmpfs /tmp \
+            --cap-drop=ALL --security-opt=no-new-privileges:true \
+            "$mirror_img" >/dev/null
+
+          ok=""
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:15001/v2/ >/dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          [ -n "$ok" ] || { docker logs stoke-ci-mirror || true; exit 1; }
+          docker exec stoke-ci-mirror wget -q --spider http://127.0.0.1:5000/v2/
+          curl -sI http://127.0.0.1:15001/v2/ | grep -qi '^X-Content-Type-Options: nosniff'
+          mirror_post="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:15001/v2/smoke/blobs/uploads/)"
+          [ "$mirror_post" = "405" ] || { echo "expected 405 from read-only proxy mirror, got $mirror_post"; docker logs stoke-ci-mirror || true; exit 1; }
+          echo "mirror smoke OK (proxy mode active, POST -> 405)"
+
+          docker run -d --name stoke-ci-registry \
+            -p 127.0.0.1:15000:5000 \
+            -e REGISTRY_STORAGE_DELETE_ENABLED=true \
+            -v /var/lib/registry \
+            --read-only --tmpfs /tmp \
+            --cap-drop=ALL --security-opt=no-new-privileges:true \
+            "$reg_img" >/dev/null
+
+          ok=""
+          for _ in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:15000/v2/ >/dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          [ -n "$ok" ] || { docker logs stoke-ci-registry || true; exit 1; }
+          docker exec stoke-ci-registry wget -q --spider http://127.0.0.1:5000/v2/
+          blob_digest="sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+          upload_loc="$(curl -sD - -o /dev/null -X POST http://127.0.0.1:15000/v2/smoke/blobs/uploads/ \
+            | awk -F': ' 'tolower($1)=="location" {gsub(/\r/,"",$2); print $2}')"
+          [ -n "$upload_loc" ] || { echo "missing upload location"; exit 1; }
+          case "$upload_loc" in
+            http*) upload_url="$upload_loc" ;;
+            *)     upload_url="http://127.0.0.1:15000${upload_loc}" ;;
+          esac
+          case "$upload_url" in
+            *\?*) sep="&" ;;
+            *)    sep="?" ;;
+          esac
+          put_code="$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            -H 'Content-Type: application/octet-stream' \
+            --data-binary '{}' \
+            "${upload_url}${sep}digest=${blob_digest}")"
+          [ "$put_code" = "201" ] || { echo "expected 201 on blob upload, got $put_code"; exit 1; }
+
+          manifest='{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2},"layers":[]}'
+          man_digest="$(curl -sD - -o /dev/null -X PUT \
+            -H 'Content-Type: application/vnd.oci.image.manifest.v1+json' \
+            --data-binary "$manifest" \
+            http://127.0.0.1:15000/v2/smoke/manifests/latest \
+            | awk -F': ' 'tolower($1)=="docker-content-digest" {gsub(/\r/,"",$2); print $2}')"
+          [ -n "$man_digest" ] || { echo "manifest PUT failed"; exit 1; }
+
+          del_code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "http://127.0.0.1:15000/v2/smoke/manifests/${man_digest}")"
+          [ "$del_code" = "202" ] || { echo "expected 202 from cache registry DELETE, got $del_code"; docker logs stoke-ci-registry || true; exit 1; }
+          docker exec stoke-ci-registry registry garbage-collect --delete-untagged /etc/distribution/config.yml >/dev/null
+          echo "registry smoke OK (PUT_BLOB -> 201, DELETE -> 202, GC OK)"
+
       - name: markdown relative links
         run: |
           python3 - <<'EOF'

@@ -6,7 +6,7 @@ Base images (`alpine`, `node`, `python`, …) get re-downloaded by every develop
 every CI runner. A pull-through mirror keeps one local copy: first pull fetches from
 Docker Hub and caches it, everyone else pulls from the mirror.
 
-Setup used in this kit: the official `registry:2` image in proxy mode.
+Setup used in this kit: the official `registry:3` image in proxy mode.
 Reference: [Docker — mirror the Docker Hub library](https://docs.docker.com/docker-hub/image-library/mirror/).
 
 ## Run the mirror
@@ -16,17 +16,32 @@ docker compose -f cache-stack/docker-compose.mirror.yml up -d
 # serves on 127.0.0.1:5001
 ```
 
-The compose file mounts [`cache-stack/config/mirror-config.yml`](../cache-stack/config/mirror-config.yml),
-which adds the proxy stanza:
+The compose file mounts [`cache-stack/config/mirror-config.yml`](../cache-stack/config/mirror-config.yml) at `/etc/distribution/config.yml`,
+which configures the proxy stanza and a 7-day cache TTL (`ttl: 168h`):
 
 ```yaml
 proxy:
   remoteurl: https://registry-1.docker.io
+  ttl: 168h
 ```
+
+To avoid Docker Hub's unauthenticated pull rate limits, you can optionally pass `REGISTRY_PROXY_USERNAME` and `REGISTRY_PROXY_PASSWORD` in the environment when starting the mirror container.
 
 ## Point the Docker daemon at it
 
-Edit `/etc/docker/daemon.json` inside the WSL distro (template: [`templates/daemon-mirror.json`](../templates/daemon-mirror.json)):
+Merge [`templates/daemon-mirror.json`](../templates/daemon-mirror.json) into `/etc/docker/daemon.json` inside the WSL distro instead of overwriting existing daemon settings:
+
+```bash
+if [ -f /etc/docker/daemon.json ]; then
+  jq -s '.[0] * .[1]' /etc/docker/daemon.json templates/daemon-mirror.json \
+    | sudo tee /etc/docker/daemon.json.tmp >/dev/null \
+    && sudo mv /etc/docker/daemon.json.tmp /etc/docker/daemon.json
+else
+  sudo cp templates/daemon-mirror.json /etc/docker/daemon.json
+fi
+```
+
+This keeps existing keys intact while adding:
 
 ```json
 {

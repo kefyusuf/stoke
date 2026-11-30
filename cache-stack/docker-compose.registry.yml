@@ -5,16 +5,38 @@
 #   docker compose -f cache-stack/docker-compose.registry.yml up -d
 #   -> cache refs look like:  127.0.0.1:5000/myapp:buildcache
 #
+# Reclaim space from overwritten :buildcache manifests with garbage collection:
+#   docker exec kit-cache-registry registry garbage-collect --delete-untagged /etc/distribution/config.yml
+#
 # CI cannot reach this registry (it binds to loopback). For CI, use a shared
 # registry (GHCR, GitLab registry, ...) as CACHE_REF — see ci/ templates.
 services:
   registry:
-    image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+    # Pinned (supply-chain hardening): bump tag+digest together via
+    # `docker buildx imagetools inspect registry:3`.
+    image: registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
     container_name: kit-cache-registry
+    environment:
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
       - kit-registry-data:/var/lib/registry
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:5000/v2/"]
       interval: 30s

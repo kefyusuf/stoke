@@ -139,8 +139,12 @@ Sources: [Docker — GHA cache backend](https://docs.docker.com/build/cache/back
 
 - The shared ref grows over time; periodically re-create it from a clean builder or point
   CI at a rotating ref (`buildcache-$(date +%Y-%m)`) and delete stale ones.
-- Registry GC (`registry` garbage-collect) reclaims deleted-manifest space on self-hosted
-  registries.
+- Registry GC (`registry garbage-collect`) reclaims deleted-manifest space on self-hosted
+  registries. The shipped [`cache-stack/docker-compose.registry.yml`](../cache-stack/docker-compose.registry.yml)
+  enables `REGISTRY_STORAGE_DELETE_ENABLED=true`; reclaim orphaned `mode=max` blobs with:
+  ```bash
+  docker exec kit-cache-registry registry garbage-collect --delete-untagged /etc/distribution/config.yml
+  ```
 - Local prune when disk fills: `docker builder prune` (add `-f` in scripts, never in docs 🙂).
 
 ## Troubleshooting misses
