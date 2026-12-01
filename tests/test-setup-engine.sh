@@ -39,7 +39,7 @@ engine_run() {
 printf '%s\n' "sudo $*" >> "$STUB_LOG"
 exec "$@"
 EOF
-  chmod +x "$SB_BIN/sudo"
+  "$REAL_CHMOD" +x "$SB_BIN/sudo"
   stub_cmd apt-get ''
   # curl stub creates -o target if specified so downstream gpg/install see a file.
   cat > "$SB_BIN/curl" <<'EOF'
@@ -53,14 +53,14 @@ for a in "$@"; do
 done
 if [[ -n "$out" ]]; then : > "$out"; fi
 EOF
-  chmod +x "$SB_BIN/curl"
+  "$REAL_CHMOD" +x "$SB_BIN/curl"
   stub_cmd gpg "${KIT_GPG_OUT-$VALID_GPG_FPR}"
   cat > "$SB_BIN/install" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "install \$*" >> "\$STUB_LOG"
 exec "$REAL_INSTALL" "\$@"
 EOF
-  chmod +x "$SB_BIN/install"
+  "$REAL_CHMOD" +x "$SB_BIN/install"
   stub_cmd chmod ''
   stub_cmd mv ''
   # tee passes through inside sandbox so wsl.conf / list writes can be inspected.
@@ -69,7 +69,7 @@ EOF
 printf '%s\n' "tee \$*" >> "\$STUB_LOG"
 exec "$REAL_TEE" "\$@"
 EOF
-  chmod +x "$SB_BIN/tee"
+  "$REAL_CHMOD" +x "$SB_BIN/tee"
   stub_cmd dpkg 'amd64'
   stub_cmd systemctl "${KIT_SYSTEMCTL_OUT-running}" "${KIT_SYSTEMCTL_RC-0}"
   stub_cmd groupadd ''
@@ -79,7 +79,7 @@ EOF
   stub_cmd dpkg-query '' 1
   stub_cmd getent '' 1
   stub_cmd id 'kitrunner'
-  OSREL="$(mktemp)"
+  OSREL="$("$REAL_MKTEMP")"
   printf '%s\n' "${KIT_OSREL_CONTENT-ID=ubuntu
 VERSION_CODENAME=jammy}" > "$OSREL"
   WSLCONF="${SB_BIN%/bin}/wsl.conf"
@@ -91,7 +91,7 @@ VERSION_CODENAME=jammy}" > "$OSREL"
                    export KIT_APT_LIST="${SB_BIN%/bin}/docker.list"
                    export KIT_APT_KEYRING="${SB_BIN%/bin}/docker.asc"
                    export KIT_WSL_CONF="$WSLCONF"
-                   if [[ -n "${KIT_RUN_CWD:-}" ]]; then cd "$KIT_RUN_CWD"; fi
+                   if [[ -n "${KIT_RUN_CWD:-}" ]]; then cd "$KIT_RUN_CWD" || exit; fi
                    if [[ -n "${envspec:-}" ]]; then export "${envspec%%=*}"="${envspec#*=}"; fi
                    bash "$ENGINE" "$@" </dev/null ) 2>&1 3>&1 )"
   ENGINE_RC=$?
@@ -208,6 +208,28 @@ t "protect-distro check runs even when invoked outside repo root" \
   assert_contains "$ENGINE_OUT" "Docker Desktop coexistence check:"
 "$REAL_RM" -rf "$outside_dir"
 
+# --- Issue #24: Debian, unsupported distro, /mnt/* guard, root simulation ---
+
+KIT_OSREL_CONTENT=$'ID=debian\nVERSION_CODENAME=bookworm'
+engine_run "KIT_YES=1"
+unset KIT_OSREL_CONTENT
+t "ID=debian selects linux/debian apt repo" \
+  assert_contains "$(sandbox_calls)" "https://download.docker.com/linux/debian/gpg"
+
+KIT_OSREL_CONTENT=$'ID=alpine\nVERSION_CODENAME=3.20'
+engine_run "KIT_DRY_RUN=1"
+unset KIT_OSREL_CONTENT
+t "unsupported distro exits 1" assert_eq "1" "$ENGINE_RC"
+
+KIT_PWD="/mnt/c/repo" engine_run "KIT_DRY_RUN=1"
+t "/mnt/* working dir refused with exit 1" assert_eq "1" "$ENGINE_RC"
+
+KIT_SIMULATE_ROOT=1 engine_run "KIT_ALLOW_ROOT=0" --dry-run
+t "simulated root without KIT_ALLOW_ROOT refused with exit 1" assert_eq "1" "$ENGINE_RC"
+
+KIT_SIMULATE_ROOT=1 engine_run "KIT_ALLOW_ROOT=1" --dry-run
+t "simulated root with KIT_ALLOW_ROOT=1 permits dry-run (exit 0)" assert_eq "0" "$ENGINE_RC"
+
 # --- stdin consent end-to-end (echo y | script) ---------------------------------------------
 
 engine_out_y="$( ( sandbox_new; sandbox_path
@@ -217,7 +239,7 @@ engine_out_y="$( ( sandbox_new; sandbox_path
 printf '%s\n' "sudo $*" >> "$STUB_LOG"
 exec "$@"
 EOF
-                   chmod +x "$SB_BIN/sudo"
+                   "$REAL_CHMOD" +x "$SB_BIN/sudo"
                    cat > "$SB_BIN/curl" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "curl $*" >> "$STUB_LOG"
@@ -228,13 +250,13 @@ for a in "$@"; do
 done
 if [[ -n "$out" ]]; then : > "$out"; fi
 EOF
-                   chmod +x "$SB_BIN/curl"
+                   "$REAL_CHMOD" +x "$SB_BIN/curl"
                    stub_cmd gpg "$VALID_GPG_FPR"
                    stub_cmd apt-get ''; stub_cmd install ''; stub_cmd mv ''
                    stub_cmd chmod ''; stub_cmd tee ''; stub_cmd dpkg 'amd64'
                    stub_cmd systemctl 'running'; stub_cmd groupadd ''; stub_cmd usermod ''
                    stub_cmd dpkg-query '' 1; stub_cmd getent '' 1; stub_cmd id 'kitrunner'
-                   OSREL="$(mktemp)"; printf 'ID=ubuntu\nVERSION_CODENAME=jammy\n' > "$OSREL"
+                   OSREL="$("$REAL_MKTEMP")"; printf 'ID=ubuntu\nVERSION_CODENAME=jammy\n' > "$OSREL"
                    export KIT_OS_RELEASE_FILE="$OSREL"
                    export KIT_STATE_DIR="${SB_BIN%/bin}/state"
                    export KIT_APT_LIST="${SB_BIN%/bin}/docker.list"

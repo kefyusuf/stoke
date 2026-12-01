@@ -38,13 +38,16 @@ jobs:
                  $1 != "100755" { print "not executable: " $4; bad=1 }
                  END { exit bad }'
 
-      - name: shellcheck (all shipped scripts, style severity)
+      - name: shellcheck (shipped scripts style + test scripts warning)
         run: |
           docker run --rm -v "$PWD:/wk" -w /wk koalaman/shellcheck:stable@sha256:bb596a0d169b85ddd81d8b6d3a2ff6d5baf5fca10b97f575ebc647c3dff62b3d \
             --severity=style --external-sources --source-path=SCRIPTDIR \
             setup/setup-engine.sh setup/setup-nerdctl.sh setup/protect-distro.sh \
             setup/verify.sh setup/teardown.sh setup/doctor.sh setup/init-project.sh \
             setup/lib/common.sh templates/build.sh
+          docker run --rm -v "$PWD:/wk" -w /wk koalaman/shellcheck:stable@sha256:bb596a0d169b85ddd81d8b6d3a2ff6d5baf5fca10b97f575ebc647c3dff62b3d \
+            --severity=warning --external-sources --source-path=SCRIPTDIR \
+            tests/*.sh
 
       - name: PSScriptAnalyzer (PowerShell scripts)
         shell: pwsh
@@ -58,11 +61,42 @@ jobs:
           }
           "PSScriptAnalyzer: clean"
 
+      - name: Pester (PowerShell unit tests)
+        shell: pwsh
+        run: |
+          Install-Module -Name Pester -RequiredVersion 5.7.1 -Force -Scope CurrentUser -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.7.1
+          $cfg = New-PesterConfiguration
+          $cfg.Run.Path = 'tests/powershell'
+          $cfg.Run.Exit = $true
+          $cfg.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $cfg
+
       - name: unit tests (bash harness)
         run: bash tests/run-tests.sh
 
-      - name: bash -n (syntax)
-        run: for f in setup/*.sh setup/lib/*.sh templates/build.sh; do bash -n "$f"; done
+      - name: bash -n (syntax, including tests)
+        run: for f in setup/*.sh setup/lib/*.sh templates/build.sh tests/*.sh; do bash -n "$f"; done
+
+      - name: hadolint (Dockerfiles)
+        run: |
+          docker run --rm -v "$PWD:/wk" -w /wk \
+            ghcr.io/hadolint/hadolint:v2.12.0-alpine@sha256:3c206a451cec6d486367e758645269fd7d696c5ccb6ff59d8b03b0e45268a199 \
+            hadolint --failure-threshold warning \
+            templates/Dockerfile templates/go/Dockerfile templates/node-ts/Dockerfile templates/rust/Dockerfile
+
+      - name: actionlint (GitHub Actions workflows)
+        run: |
+          docker run --rm -v "$PWD:/wk" -w /wk \
+            rhysd/actionlint:1.7.7@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9 \
+            -shellcheck=""
+
+      - name: yamllint (all YAML including duplicate keys)
+        run: |
+          docker run --rm -v "$PWD:/wk" -w /wk \
+            pipelinecomponents/yamllint:0.35.9@sha256:3e9eb9bef568b904d9222e9174a1490f4e015aef3d61e7d3e56f60035e517b79 \
+            yamllint -d "{extends: relaxed, rules: {line-length: disable, truthy: disable, trailing-spaces: enable, new-line-at-end-of-file: disable, key-duplicates: enable}}" \
+            .github cache-stack ci templates
 
       - name: YAML parse (compose files, CI templates, mirror config)
         run: |
@@ -74,6 +108,12 @@ jobs:
               print(f"OK  {f}")
           print(f"{len(files)} YAML file(s) parsed")
           EOF
+
+      - name: compose config (all compose files)
+        run: |
+          for f in cache-stack/docker-compose.registry.yml cache-stack/docker-compose.mirror.yml templates/go/docker-compose.yml templates/node-ts/docker-compose.yml templates/rust/docker-compose.yml; do
+            docker compose -f "$f" config -q
+          done
 
       - name: cache-stack smoke (compose config + mirror proxy mode + registry GC)
         run: |

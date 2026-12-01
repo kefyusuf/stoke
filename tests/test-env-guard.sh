@@ -18,9 +18,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/lib.sh"
 
-# Red phase: this file does not exist yet, so every case below fails until
-# setup/lib/common.sh implements the contract.
 LIB="$HERE/../setup/lib/common.sh"
+# shellcheck source=../setup/lib/common.sh
 source "$LIB"
 
 # --- helpers -------------------------------------------------------------------

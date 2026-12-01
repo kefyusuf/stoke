@@ -32,9 +32,9 @@ t "kit_run executes in normal mode (stub got called)" \
 # Dry-run: print the exact command, execute nothing (3>&1 captures the
 # fd-3 notice channel into the same string).
 sandbox_reset
-out="$(KIT_DRY_RUN=1 kit_run sudo apt-get install -y docker-ce 3>&1 2>&1)"
+out="$(KIT_DRY_RUN=1 kit_run kit-fake-mutation --do-work 3>&1 2>&1)"
 t "kit_run: dry-run prints the exact command" \
-  assert_contains "$out" "[DRY-RUN] sudo apt-get install -y docker-ce"
+  assert_contains "$out" "[DRY-RUN] kit-fake-mutation --do-work"
 t "kit_run: dry-run executes nothing" \
   assert_eq "0" "$(grep -c 'kit-fake-mutation' <<<"$(sandbox_calls)" || true)"
 

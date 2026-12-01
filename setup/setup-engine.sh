@@ -42,7 +42,7 @@ for arg in "$@"; do
 done
 export KIT_DRY_RUN KIT_YES
 
-if [[ $EUID -eq 0 ]]; then
+if [[ $EUID -eq 0 || "${KIT_SIMULATE_ROOT:-0}" == "1" ]]; then
   # Automation escape hatch: KIT_ALLOW_ROOT=1 SUDO_USER=<user> ./setup-engine.sh
   if [[ "${KIT_ALLOW_ROOT:-0}" == "1" ]]; then
     info "Running as root (KIT_ALLOW_ROOT=1); sudo calls are no-ops; target user: ${SUDO_USER:-root}"
@@ -55,8 +55,8 @@ fi
 command -v apt-get >/dev/null || { warn "This script targets Debian/Ubuntu (apt). Adapt docs/setup-wsl2.md for other distros."; exit 1; }
 
 # ext4 guard: builds from /mnt/* are ~5x slower (9P). Fail loudly, don't just warn.
-case "$PWD" in
-  /mnt/*) warn "You are running from $PWD (Windows drive). Clone the repo inside the distro, e.g. ~/work/, and re-run from there."; exit 1 ;;
+case "${KIT_PWD:-$PWD}" in
+  /mnt/*) warn "You are running from ${KIT_PWD:-$PWD} (Windows drive). Clone the repo inside the distro, e.g. ~/work/, and re-run from there."; exit 1 ;;
 esac
 
 info "Detecting distro for Docker's official apt repository"
