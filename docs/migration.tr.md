@@ -24,11 +24,11 @@ size aittir (sonsuza kadar ertelemek de bir karardır). Üç dürüst seçenek:
 4. Günlükte ne değişir: Windows tarafındaki `docker` CLI, Desktop'a aittir — Desktop
    kapalıyken "cannot connect" der. Motorunuz distroda:
    ```powershell
-   wsl -d Ubuntu-24.04 -- docker ps      # PowerShell'den
+   wsl -d Ubuntu-22.04 -- docker ps      # PowerShell'den (kendi distro adınızı yazın)
    ```
    ya da distro terminalini açıp `docker`'ı alışıldığı gibi kullanın.
 
-### Zorunlu kılıınmış izolasyon — GUI düğmesinin ötesinde
+### Zorunlu kılınmış izolasyon — GUI düğmesinin ötesinde
 
 Yukarıdaki iki düğme Desktop tarafı ayarlarıdır: bir Desktop güncellemesi, yeniden
 kurulum veya makineyi paylaşan bir ekip arkadaşı bunları sessizce geri açabilir.
@@ -36,8 +36,8 @@ kurulum veya makineyi paylaşan bir ekip arkadaşı bunları sessizce geri açab
 sonra ve her Desktop güncellemesinden sonra `check` koşun:
 
 ```bash
-./setup/protect-distro.sh check     # CLI ve socket'e kim sahip? enjeksiyonda exit≠0
-./setup/protect-distro.sh fix       # root: Desktop artefaktlarını temizle + context'i pinle
+./setup/protect-distro.sh check       # CLI ve socket'e kim sahip? enjeksiyonda exit≠0
+sudo ./setup/protect-distro.sh fix    # root: Desktop artefaktlarını temizle + context'i pinle
 ```
 
 Üç enjeksiyon mekanizmasını da tespit eder (`/mnt/wsl/docker-desktop`'a giden
@@ -77,7 +77,7 @@ dosyaları). Önce `--dry-run` ile önizleyin; docker veri kökü ve `.wslconfig
 yalnızca açıkça `--purge-data` / `--restore-wslconfig` verirseniz dokunulur.
 Tam dokunma tablosu: [SECURITY.md](../SECURITY.md).
 
-## Ne paylaşılmıyor, ne paylaşıyor
+## Ne paylaşılıyor, ne paylaşılmıyor
 
 | | Docker Desktop motoru | Kit motoru (distro içinde) |
 |---|---|---|

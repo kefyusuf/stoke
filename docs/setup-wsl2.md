@@ -1,5 +1,7 @@
 # Manual WSL2 + Docker Engine setup
 
+Türkçe: [setup-wsl2.tr.md](setup-wsl2.tr.md)
+
 What `setup/setup-wsl.ps1` and `setup/setup-engine.sh` automate, spelled out step by step.
 Use this if you prefer doing it by hand or need to debug the scripts.
 
@@ -11,7 +13,7 @@ Use this if you prefer doing it by hand or need to debug the scripts.
 Admin PowerShell:
 
 ```powershell
-wsl --install                 # WSL2 + default Ubuntu distro, requires a reboot
+wsl --install -d Ubuntu-22.04  # WSL2 + Ubuntu-22.04 (setup-wsl.ps1 default; or Ubuntu-24.04), requires reboot
 wsl --set-default-version 2
 ```
 
@@ -92,7 +94,23 @@ On **Debian**, swap `linux/ubuntu` for `linux/debian` in both URLs (the repo key
 and apt source are separate per distro). Upstream reference:
 [Docker — install on Ubuntu](https://docs.docker.com/engine/install/ubuntu/).
 
-## 6. Sanity check
+## 6. Buildx builder for registry cache
+
+Docker Engine's default `docker` buildx driver rejects `--cache-to type=registry,mode=max` (`ERROR: Cache export is not supported for the docker driver`). Also, a plain `docker-container` builder runs in an isolated container network that cannot reach `127.0.0.1:5000`. Create and select a host-networked `docker-container` builder once:
+
+```bash
+docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap
+```
+
+**Alternative:** enable Docker's containerd image store in `/etc/docker/daemon.json` and restart `docker` (`sudo systemctl restart docker`), which allows the default `docker` driver to export multi-stage registry caches natively:
+
+```json
+{
+  "features": { "containerd-snapshotter": true }
+}
+```
+
+## 7. Sanity check
 
 ```bash
 docker version          # client + server, no sudo

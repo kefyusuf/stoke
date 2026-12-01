@@ -1,8 +1,18 @@
 # Build cache guide
 
+Türkçe: [cache-guide.tr.md](cache-guide.tr.md)
+
 How the shared cache works, and how to wire it correctly for your project.
 
 Reference: [Docker — cache storage backends](https://docs.docker.com/build/cache/backends).
+
+## Prerequisite: Buildx builder driver
+
+Registry cache export (`--cache-to type=registry,mode=max`) fails on Docker Engine's default `docker` driver. Before running `./build.sh`, create a host-networked `docker-container` builder (required so BuildKit can reach `127.0.0.1:5000`), or enable `"features": { "containerd-snapshotter": true }` in `/etc/docker/daemon.json`:
+
+```bash
+docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap
+```
 
 ## Mental model
 
@@ -13,13 +23,14 @@ layer is reused — *if the cache is reachable*. This kit makes it reachable in 
 1. **Local store** — the daemon keeps cache on disk; second local build is fast.
 2. **Shared registry ref** — `cache-from`/`cache-to type=registry` push/pull cache
    manifests to a Docker registry. Any machine that can reach the registry — your WSL2
-   box, a CI runner, a teammate — warms or reuses the same cache.
+   box, a CI runner, a teammate — warms or reuses the same cache. (`127.0.0.1:5000` is
+   loopback-only for local testing on this machine; use GHCR/GitLab/Harbor for CI.)
 
 `templates/build.sh` wraps this in one command:
 
 ```bash
-CACHE_REF=127.0.0.1:5000/myapp:buildcache ./build.sh            # local registry
-CACHE_REF=ghcr.io/org/myapp:buildcache PUSH=1 ./build.sh        # CI-shared
+CACHE_REF=127.0.0.1:5000/myapp:buildcache ./build.sh                                   # local registry
+CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 ./build.sh # CI-shared
 ```
 
 Equivalent raw command:
@@ -50,7 +61,7 @@ re-installs all dependencies. The fix is a lockfile-first ordering:
 
 ```dockerfile
 COPY package.json pnpm-lock.yaml ./     # cache key = manifests only
-RUN --mount=type=cache,target=/root/.local-share-pnpm \
+RUN --mount=type=cache,target=/pnpm/store \
     pnpm install --frozen-lockfile
 COPY . .                                # source edits only invalidate from here
 RUN pnpm build
@@ -102,10 +113,11 @@ The kit's policy — **one trusted writer per shared ref**:
 
 | Context | Reads (`cache-from`) | Writes (`cache-to`) |
 |---|---|---|
-| Local dev (`build.sh` / `build.ps1`) | yes | yes — your machine, your registry credentials |
-| CI, default branch | yes | **yes — the only CI writer** |
+| Local dev (`build.sh` / `build.ps1`) | yes (local or shared ref) | yes — to your local `127.0.0.1:5000` ref (avoid overwriting CI's shared remote tag from laptops) |
+| CI, default branch | yes | **yes — sole shared-ref writer in teams** |
 | CI, pull request / merge request | yes | **no** (registry backend) |
 
+- **Writer contention & multi-arch (`amd64` vs. `arm64`):** Writing the exact same mutable `:buildcache` tag from both developer laptops and CI `main` creates last-writer-wins churn, and mixing architectures on one tag overwrites the other arch's layers. Keep laptop `build.sh` writes pointed at local `127.0.0.1:5000` (with an optional `--cache-from` pointing at the read-only CI ref), let the CI default branch be the sole writer to the remote `:buildcache` ref, and suffix tags by arch (`:buildcache-amd64`, `:buildcache-arm64`) when building multi-arch images.
 - `ci/github-actions.yml` and `ci/gitlab-ci.yml` implement this literally: the
   PR/MR job imports only; the default-branch job refreshes `:buildcache`. A broken
   or hostile PR can never poison the shared cache.

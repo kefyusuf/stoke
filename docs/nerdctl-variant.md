@@ -35,7 +35,7 @@ or third-party tools that assume `docker`.
 ```bash
 nerdctl run --rm hello-world
 nerdctl build -t myapp .
-nerdctl compose -f docker-compose.yaml up -d
+nerdctl compose -f docker-compose.yml up -d
 buildctl --addr unix:///run/buildkit/buildkitd.sock build --help
 ```
 

@@ -1,11 +1,15 @@
 # stoke sürüm çıkarma rehberi
 
-Release hattı otomatiktir: `v*` tag'i push etmek kaynak tarball'ı üretir,
-sha256 checksum'ları yazar, GitHub Release'i bu asset'lerle oluşturur ve
-**build-provenance attestation'ları** ekler (in-toto; GitHub'ın Sigstore
-tabanlı OIDC kimliğiyle imzalı — kişisel anahtar yok, CI'da secret yok).
-`.intoto.jsonl` paketi release asset'i olarak da yüklenir — OpenSSF
-Scorecard'ın Signed-Releases kontrolünün aradığı şey budur.
+English: [releasing.md](releasing.md)
+
+Release hattı otomatiktir: `main` üzerindeki bir `v*` tag'ini push etmek önce ön-yayın
+`verify` kapısını çalıştırır (`main` soyu, script exec bitleri, `bash -n` ve
+`tests/run-tests.sh`), deterministik `git archive` kaynak tarball'ını üretir, sha256
+checksum'ları yazar, **build-provenance attestation'ları** oluşturur (in-toto; GitHub'ın
+Sigstore tabanlı OIDC kimliğiyle imzalı — kişisel anahtar yok, CI'da secret yok), tüm
+varlıkları (OpenSSF Scorecard'ın `Signed-Releases` kontrolünün aradığı `.intoto.jsonl`
+paketi dahil) bir `--draft` GitHub Release'e yükler ve doğrulama tamamlanınca atomik
+olarak yayımlar.
 
 ## Ritüel (maintainer, ~10 dakika)
 

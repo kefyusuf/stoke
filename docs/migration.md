@@ -24,7 +24,7 @@ goal, and it is yours to make (or postpone indefinitely). Three honest options:
 4. What changes day-to-day: the Windows-side `docker` CLI belongs to Desktop, so with
    Desktop stopped it prints "cannot connect". Your engine lives in the distro:
    ```powershell
-   wsl -d Ubuntu-24.04 -- docker ps      # from PowerShell
+   wsl -d Ubuntu-22.04 -- docker ps      # from PowerShell (replace with your distro name)
    ```
    or just open the distro terminal and use `docker` there as usual.
 
@@ -36,8 +36,8 @@ guards the *distro side* instead — run `check` after engine setup and after an
 Desktop update:
 
 ```bash
-./setup/protect-distro.sh check     # who owns the CLI and the socket? exit≠0 on injection
-./setup/protect-distro.sh fix       # root: clean Desktop artifacts + pin the context
+./setup/protect-distro.sh check       # who owns the CLI and the socket? exit≠0 on injection
+sudo ./setup/protect-distro.sh fix    # root: clean Desktop artifacts + pin the context
 ```
 
 It detects all three injection mechanisms (CLI shadowing via `/usr/local/bin`

@@ -1,5 +1,7 @@
 # SSS / Sorun Giderme
 
+English: [faq.md](faq.md)
+
 ## Kaynaklar ve Windows tarafı
 
 **Docker Desktop kurulu kalabilir mi?**
@@ -23,7 +25,7 @@ Eski Windows 10 sürümlerinde özellikleri elle açın: `dism.exe /online /enab
 /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart` ve aynısı
 `VirtualMachinePlatform` için, sonra yeniden başlatın. BIOS'ta sanallaştırma açık olmalı.
 
-**Build'ler misteriously yavaş.**
+**Build'ler gizemli biçimde yavaş.**
 `pwd` yazın. `/mnt/c` altındaki her şey 9P sınırından geçer (~5x yavaş —
 [kanıtlar #2](evidence.tr.md#2-mntc-bir-build-hızı-tuzağı-ext4-neredeyse-native)). Klonu
 `~/work`'e taşıyın ve VS Code Remote-WSL ile düzenleyin.
@@ -66,6 +68,9 @@ cache'i gerçekten yazdığını da doğrulayın (`--cache-to` hatasız).
 Export, cache *manifestlerini* ref'in registry'sine yazar — önce o registry'ye
 `docker login` (CI job dahil).
 
+**Buildx'te `Cache export is not supported for the docker driver` veya `127.0.0.1:5000: connection refused` hatası.**
+Docker Engine'in varsayılan `docker` sürücüsü `--cache-to type=registry,mode=max` bayrağını desteklemez; düz `docker-container` builder da host loopback'ine (`127.0.0.1:5000`) ulaşamaz. Bir kez host ağlı `docker-container` builder oluşturun (`docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap`) veya `/etc/docker/daemon.json` içinde `"features": { "containerd-snapshotter": true }` açın ([setup-wsl2.tr.md](setup-wsl2.tr.md#6-registry-cache-i%C3%A7in-buildx-builder)).
+
 **`--load` (push yok) ile `--cache-to type=registry` kullanabilir miyim?**
 Evet — cache export, imaj export'undan bağımsızdır. `templates/build.sh` `PUSH=0`
 olduğunda tam olarak bunu yapar.
@@ -88,9 +93,9 @@ içine `"insecure-registries": ["registry.internal:5000"]` ekleyin ve GitLab CI'
 
 **Birden çok upstream için mirror gerekiyor (ghcr.io, quay.io, …)?**
 Stok pull-through cache tam olarak tek registry'yi proxy'ler. Çoklu upstream veya
-ekip-geneli caching için [Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)
+ekip-geneli caching için [Harbor proxy cache](https://goharbor.io/docs/main/administration/configure-proxy-cache/)
 veya [docker-registry-proxy](https://github.com/rpardini/docker-registry-proxy)'ye geçin —
-"Limits" bölümüne bakın: [registry-mirror.tr.md](registry-mirror.tr.md).
+"Sınırlar" bölümüne bakın: [registry-mirror.tr.md](registry-mirror.tr.md).
 
 ## Script sorunları
 

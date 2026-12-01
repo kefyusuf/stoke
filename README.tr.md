@@ -65,16 +65,18 @@ flowchart LR
         SRC["~/work — proje kaynakları"]
         DE["Docker Engine + BuildKit"]
     end
-    REG[("Paylaşımlı registry<br/>cache:buildcache<br/>mode=max")]
+    LREG[("Yerel cache registry<br/>(127.0.0.1:5000 — sadece bu host)")]
+    SREG[("Paylaşımlı CI registry<br/>(GHCR / GitLab — HTTPS)")]
     CI["CI runner'ları<br/>(GH Actions / GitLab)"]
-    MIR["Pull-through mirror<br/>(127.0.0.1:5001)"]
-    DE <-->|"cache-from / cache-to"| REG
-    CI <-->|"cache-from / cache-to"| REG
+    MIR["Pull-through mirror<br/>(127.0.0.1:5001 — sadece bu host)"]
+    DE <-->|"yerel test"| LREG
+    DE <-->|"cache-from / pull"| SREG
+    CI <-->|"cache-from / cache-to"| SREG
     DE -->|"base image'lar"| MIR --> HUB["Docker Hub"]
     SRC --- DE
 ```
 
-Yerel build → cache'i paylaşımlı ref'e yazar. CI o ref'i sıcak cache olarak çeker ve kendi güncellemesini geri yazar. Mirror, base image'ları tüm ekip için tek indirmeye indirger.
+Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>:buildcache` adresini kullanır (yalnızca bu makinede loopback; CI runner'ları `127.0.0.1`'e erişemez). **Yerel ⇄ CI** paylaşımı için `CACHE_REF`'i CI'nin erişebildiği bir HTTPS registry'ye (GHCR, GitLab Registry, Harbor vb.) yönlendir ve paylaşılan `:buildcache` tag'ine birincil yazıcı olarak CI ana dalını bırak (bkz. [docs/cache-guide.tr.md](docs/cache-guide.tr.md)). Aynı şekilde, paketteki registry mirror (`127.0.0.1:5001`) Docker Hub base image'larını **yalnızca bu host için** önbellekler; ekip genelinde paylaşım için TLS açık bir LAN sunucusu veya Harbor proxy cache gerekir ([docs/registry-mirror.tr.md](docs/registry-mirror.tr.md)).
 
 ## Hızlı Kurulum
 
@@ -82,22 +84,24 @@ Yerel build → cache'i paylaşımlı ref'e yazar. CI o ref'i sıcak cache olara
 
 1. **Windows tarafı** (yönetici PowerShell, repo kökünde):
    ```powershell
-   ./setup/setup-wsl.ps1            # WSL2 + Ubuntu kurar, .wslconfig yazar, WSL'ı yeniden başlatır
+   ./setup/setup-wsl.ps1            # WSL2 + Ubuntu-22.04 kurar (veya -Distro Ubuntu-24.04), .wslconfig yazar, WSL'ı yeniden başlatır
    ```
    Script çalıştırma politikası engellerse:
    `powershell -ExecutionPolicy Bypass -File setup\setup-wsl.ps1`.
 2. **WSL içinde** (distro terminalini aç):
    ```bash
    mkdir -p ~/work && cd ~/work                        # ext4, /mnt/c DEĞİL
-   git clone <bu-repo> && cd stoke
+   git clone https://github.com/kefyusuf/stoke.git && cd stoke
    ./setup/setup-engine.sh                             # docker-ce + buildx + compose plugin
    # önce planı gösterir, [y/N] sorar (--dry-run önizleme, --yes soru yok);
    # docker grubunun etkili olması için çık-gir yap (veya `newgrp docker`)
    ```
-3. **Opsiyonel paylaşımlı cache registry'si** (yerel, TLS gerektirmez — 127.0.0.0/8 varsayılan olarak insecure):
+3. **Opsiyonel yerel cache registry'si + Buildx builder** (TLS gerektirmez — `127.0.0.0/8` varsayılan olarak insecure):
    ```bash
    docker compose -f cache-stack/docker-compose.registry.yml up -d
+   docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap
    ```
+   Neden builder? Docker Engine'in varsayılan `docker` sürücüsü `--cache-to type=registry,mode=max` bayrağını reddeder; bunun için `--driver-opt network=host` ile bir `docker-container` builder oluşturman gerekir (`127.0.0.1:5000`'a erişebilmesi için) ya da `/etc/docker/daemon.json` içinde `"features": { "containerd-snapshotter": true }` açmalısın ([docs/setup-wsl2.tr.md](docs/setup-wsl2.tr.md#6-registry-cache-i%C3%A7in-buildx-builder)).
 4. **Cache ile build**: tek komutla proje iskeleti (stack şablonu + build sarmalayıcıları + proje-özel `.env`):
    ```bash
    ./setup/init-project.sh rust myapp    # stack'ler: rust | go | node-ts
@@ -124,7 +128,7 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 |---|---|
 | `./setup/doctor.sh` | Tek geçişlik salt-okunur sağlık raporu: daemon, buildx, context, systemd, Desktop CLI gölgesi, cache stack, mirror kaydı, disk |
 | `./setup/init-project.sh <stack> <ad>` | Proje iskeleti: stack şablonu + sarmalayıcılar + proje-özel `.env` (`rust \| go \| node-ts`) |
-| `./setup/windows-context.ps1` | Motoru Windows araçlarına köprüle (PowerShell CLI, VS Code Docker paneli); `-Undo` geri alır |
+| `./setup/windows-context.ps1` | Windows araçları için opt-in loopback köprüsü (`127.0.0.1:2375`); hosttaki/WSL'deki tüm işlemler için **kimlik doğrulamasız ve root eşdeğer** — gerekmedikçe WSL içi Docker veya IDE WSL Remote tercih et (`-Undo` geri alır) |
 | `./setup/verify.sh` | Benchmark: soğuk/cached build + registry cache döngüsü |
 | `./setup/protect-distro.sh check` | Desktop paralel çalışırken CLI/soket sahibi kim? |
 | `./setup/teardown.sh --dry-run` | Tam kaldırmanın önizlemesi; uygulamak için flag'siz çalıştır |
@@ -139,24 +143,27 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 |---|---|
 | `setup/setup-wsl.ps1` | Windows tarafı: WSL2, distro, `.wslconfig` |
 | `setup/.wslconfig.template` | Yorumlu RAM/CPU/swap sınırları |
+| `setup/lib/common.sh` | Ortak bash yardımcıları: renkler, non-TTY uyumu, mutasyon politikası (`--dry-run` / `--yes`), WSL2 kontrolü |
 | `setup/setup-engine.sh` | WSL içi Docker Engine + buildx + compose kurulumu (mevcut motoru yeniden kullanır; sahiplik kaydı tutar) |
 | `setup/setup-nerdctl.sh` | Opsiyonel daha hafif varyant: containerd + nerdctl |
+| `setup/protect-distro.sh` | Docker Desktop CLI/soket gölgelemesine karşı koruma (`check` ve `fix`) |
 | `setup/verify.sh` | Smoke test + cache benchmark (ilk ve ikinci build) |
 | `setup/doctor.sh` | Günlük salt-okunur sağlık raporu (FAIL/WARN/INFO satırları) |
 | `setup/init-project.sh` | Proje iskeletleyici: stack şablonu + sarmalayıcılar + proje-özel `.env` |
-| `setup/windows-context.ps1` | Kit motoruna Windows tarafından erişim (loopback TCP + context, `-Undo` dahil) |
+| `setup/windows-context.ps1` | Kit motoruna opt-in Windows erişimi (kimlik doğrulamasız loopback TCP `127.0.0.1:2375`, yerel işlemler için root eşdeğer; `-Undo` geri alır) |
 | `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; sahiplik kaydı sayesinde önceden var olan kaynakları korur (veri/config silme kesinlikle opt-in) |
 | `cache-stack/` | Yerel cache registry + pull-through mirror (compose) |
 | `templates/` | Genel multi-stage Dockerfile + cache uyumlu build sarmalayıcıları |
 | `templates/node-ts/` | Çalışan Node/TS örneği: prod + dev target'lar, pnpm store cache mount'ları, compose dev sunucusu |
-| `templates/rust/` | Çalışan Rust örneği: dummy-crate deps stage, cargo cache mount'ları, musl statik binary |
-| `templates/go/` | Çalışan Go örneği: GOMODCACHE/GOCACHE mount'ları, `scratch` prod imajı |
+| `templates/rust/` | Çalışan Rust örneği: dummy-crate deps stage (imaj katmanı), cargo registry/git cache mount'ları, musl statik binary |
+| `templates/go/` | Çalışan Go örneği: deps-katmanı modül önbelleği + GOCACHE mount, `scratch` prod imajı |
 | `ci/` | GitHub Actions (registry ve gha cache) ve GitLab CI şablonları |
 | `tests/` | Scriptlerin guard/dry-run/consent/ownership/teardown/cache-policy sözleşmeleri için sıfır-bağımlılık birim testleri (CI'da çalışır) |
-| `docs/` | Kanıtlar, derinlemesine rehberler, SSS |
+| `docs/` | Kanıtlar, CLI/ortam değişkeni referansı, derinlemesine rehberler, SSS |
 
 ## Dokümantasyon
 
+- [docs/reference.tr.md](docs/reference.tr.md) — birleştirilmiş CLI bayrakları, çıkış kodları ve `KIT_*` / wrapper ortam değişkenleri ([EN](docs/reference.md))
 - [docs/evidence.tr.md](docs/evidence.tr.md) — kaynaklı iddialar tablosu ([EN](docs/evidence.md))
 - [docs/setup-wsl2.tr.md](docs/setup-wsl2.tr.md) — WSL2 + Engine manuel kurulum ([EN](docs/setup-wsl2.md))
 - [docs/cache-guide.tr.md](docs/cache-guide.tr.md) — BuildKit cache backend'leri, `mode=max`, cache mount'lar ([EN](docs/cache-guide.md))
