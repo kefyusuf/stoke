@@ -19,11 +19,41 @@ on:
   push:
     tags: ['v*']
 
-permissions: read-all
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag is on main and scripts/tests pass
+        run: |
+          set -euo pipefail
+          git fetch origin main --depth=1
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main
+          git ls-files -s -- '*.sh' | \
+            awk '$4 ~ /^setup\/lib\// { if ($1 != "100644") { print "sourced lib should be 100644: " $4; bad=1 }; next }
+                 $1 != "100755" { print "not executable: " $4; bad=1 }
+                 END { exit bad }'
+          for f in setup/*.sh setup/lib/*.sh templates/build.sh; do bash -n "$f"; done
+          bash tests/run-tests.sh
+
+  release:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write       # create the release, upload assets
       id-token: write       # OIDC identity for the attestations
@@ -42,19 +72,6 @@ jobs:
             -o "stoke-${VERSION}.tar.gz" "${GITHUB_REF_NAME}"
           sha256sum "stoke-${VERSION}.tar.gz" > "stoke-${VERSION}.tar.gz.sha256"
 
-      - name: Create the release with assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "stoke ${GITHUB_REF_NAME}" \
-            --verify-tag \
-            --generate-notes \
-            "stoke-${VERSION}.tar.gz" \
-            "stoke-${VERSION}.tar.gz.sha256"
-
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest
@@ -63,11 +80,20 @@ jobs:
             stoke-*.tar.gz
             stoke-*.tar.gz.sha256
 
-      - name: Attach the attestation bundle to the release
+      - name: Publish release atomically after attestation
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
           cp "$BUNDLE" attestation.intoto.jsonl
-          gh release upload "${GITHUB_REF_NAME}" attestation.intoto.jsonl --clobber
+          gh release create "${GITHUB_REF_NAME}" \
+            --draft \
+            --title "stoke ${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --generate-notes \
+            "stoke-${VERSION}.tar.gz" \
+            "stoke-${VERSION}.tar.gz.sha256" \
+            attestation.intoto.jsonl
+          gh release edit "${GITHUB_REF_NAME}" --draft=false
