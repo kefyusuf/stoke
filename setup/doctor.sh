@@ -37,10 +37,10 @@ for arg in "$@"; do
   esac
 done
 
-ok()  { printf '  OK    %s\n' "$*"; }
+ok()   { printf '  OK    %s\n' "$*"; }
 info() { printf '  INFO  %s\n' "$*"; }
-warn() { printf '  WARN  %s\n' "$*"; }
-bad() { printf '  FAIL  %s\n' "$*"; }
+warn() { printf '  WARN  %s\n' "$*" >&2; }
+bad()  { printf '  FAIL  %s\n' "$*" >&2; }
 FAILS=0
 WARNS=0
 fail()  { bad "$*"; FAILS=$((FAILS + 1)); }
@@ -51,7 +51,7 @@ CLI_PATH="${KIT_DOCKER_CLI_PATH:-$(command -v docker 2>/dev/null || true)}"
 
 # 1. daemon (rc AND output both matter - a dying daemon can print noise)
 if [[ -n "$CLI_PATH" ]]; then
-  if server="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" && [[ -n "$server" ]]; then
+  if server="$("$CLI_PATH" version --format '{{.Server.Version}}' 2>/dev/null)" && [[ -n "$server" ]]; then
     ok "docker daemon reachable (server $server)"
   else
     fail "docker daemon unreachable - service off? permission? (docs/faq.md)"
@@ -67,18 +67,24 @@ if [[ "$CLI_REAL" == *"/mnt/wsl/docker-desktop"* ]]; then
 fi
 
 # 3. buildx
-if [[ -n "$(docker buildx version 2>/dev/null || true)" ]]; then
-  ok "buildx present ($(docker buildx version 2>/dev/null | awk '{print $2}'))"
+if [[ -n "$CLI_PATH" ]] && bx_ver="$("$CLI_PATH" buildx version 2>/dev/null)" && [[ -n "$bx_ver" ]]; then
+  ok "buildx present ($(awk '{print $2}' <<<"$bx_ver"))"
 else
   fail "buildx missing (docker-buildx-plugin) - cache wrapper needs it"
 fi
 
 # 4. active context
-ctx="$(docker context show 2>/dev/null || true)"
-if [[ -n "$ctx" ]]; then
-  ok "docker context: $ctx"
+if [[ -n "${DOCKER_HOST:-}" ]]; then
+  warnc "DOCKER_HOST override active ($DOCKER_HOST) - overrides docker context ('kit-engine')"
+elif [[ -n "$CLI_PATH" ]]; then
+  ctx="$("$CLI_PATH" context show 2>/dev/null || true)"
+  if [[ -n "$ctx" ]]; then
+    ok "docker context: $ctx"
+  else
+    warnc "no docker context in use (protect-distro.sh pins 'kit-engine')"
+  fi
 else
-  warn "no docker context in use (DOCKER_HOST override active? protect-distro.sh pins 'kit-engine')"
+  warnc "no docker context in use (docker CLI not found)"
 fi
 
 # 5. systemd (docker service persistence)
@@ -89,7 +95,10 @@ case "$state" in
 esac
 
 # 6. cache registry container (optional piece)
-reg="$(docker ps --filter name=kit-cache-registry --format '{{.Names}}' 2>/dev/null || true)"
+reg=""
+if [[ -n "$CLI_PATH" ]]; then
+  reg="$("$CLI_PATH" ps --filter 'name=^/?kit-cache-registry$' --format '{{.Names}}' 2>/dev/null | grep -qx 'kit-cache-registry' && echo "kit-cache-registry" || true)"
+fi
 if [[ -n "$reg" ]]; then
   ok "cache registry container up (kit-cache-registry)"
 else
@@ -97,10 +106,14 @@ else
 fi
 
 # 7. hub mirror container + daemon registration (optional pieces)
-mir="$(docker ps --filter name=kit-hub-mirror --format '{{.Names}}' 2>/dev/null || true)"
+mir=""
+if [[ -n "$CLI_PATH" ]]; then
+  mir="$("$CLI_PATH" ps --filter 'name=^/?kit-hub-mirror$' --format '{{.Names}}' 2>/dev/null | grep -qx 'kit-hub-mirror' && echo "kit-hub-mirror" || true)"
+fi
 if [[ -n "$mir" ]]; then
   ok "hub mirror container up (kit-hub-mirror)"
-  if grep -qs '127.0.0.1:5001' <<<"$(docker info 2>/dev/null || true)"; then
+  mirrors_out="$("$CLI_PATH" info --format '{{range .RegistryConfig.Mirrors}}{{.}}{{"\n"}}{{end}}' 2>/dev/null || true)"
+  if grep -qsF '127.0.0.1:5001' <<<"$mirrors_out"; then
     ok "mirror registered in daemon (Registry Mirrors: 127.0.0.1:5001)"
   else
     warnc "mirror runs but is NOT registered in the daemon - set registry-mirrors in daemon.json (docs/registry-mirror.md)"
@@ -110,7 +123,10 @@ else
 fi
 
 # 8. disk usage (informational)
-df_out="$(docker system df 2>/dev/null || true)"
+df_out=""
+if [[ -n "$CLI_PATH" ]]; then
+  df_out="$("$CLI_PATH" system df 2>/dev/null || true)"
+fi
 if [[ -n "$df_out" ]]; then
   info "docker disk usage:"
   printf '%s\n' "$df_out" | sed 's/^/        /'

@@ -23,10 +23,13 @@ jobs:
 
       # The README promises `./setup/foo.sh`; a fresh Linux/WSL clone only
       # honors that if the executable bit is committed (mode 100755).
-      - name: exec bits (every tracked .sh must be executable)
+      # Sourced libraries under setup/lib/ are mode 100644.
+      - name: exec bits (tracked .sh executable except setup/lib/)
         run: |
           git ls-files -s -- '*.sh' | \
-            awk '$1 != "100755" { print "not executable: " $4; bad=1 } END { exit bad }'
+            awk '$4 ~ /^setup\/lib\// { if ($1 != "100644") { print "sourced lib should be 100644: " $4; bad=1 }; next }
+                 $1 != "100755" { print "not executable: " $4; bad=1 }
+                 END { exit bad }'
 
       - name: shellcheck (all shipped scripts, style severity)
         run: |

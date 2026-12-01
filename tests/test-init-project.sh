@@ -73,4 +73,33 @@ i_run "$work" go occupied
 t "non-empty target dir refused" assert_eq "1" "$I_RC"
 t "existing files untouched" assert_contains "$(cat "$work/occupied/precious.txt")" "keep me"
 
+# --- Issue #20: lowercase OCI names, flag guard, /mnt guard, next steps, -- guards ---
+
+i_run "$work" rust MyApp
+t "uppercase project name rejected with exit 2" assert_eq "2" "$I_RC"
+t "error message has no 0.9 typo" bash -c '[[ "$1" != *"0.9"* ]]' _ "$I_OUT"
+
+i_run "$work" rust validname --bogus
+t "unknown flag rejected with exit 2" assert_eq "2" "$I_RC"
+t "unknown flag creates no dir" file_absent "$work/--bogus"
+
+i_run "$work" rust mnttest "/mnt/c/fake-proj" --dry-run
+t "/mnt/* target refused by default" assert_eq "1" "$I_RC"
+
+I_OUT="$( ( sandbox_new; sandbox_path; stub_cmd uname "$WSL2_REL"
+            export KIT_ALLOW_MNT=1
+            cd "$work" && bash "$INIT" rust mnttest "/mnt/c/fake-proj" --dry-run </dev/null ) 2>&1 )"
+I_RC=$?
+t "KIT_ALLOW_MNT=1 permits /mnt/* dry-run with warning" assert_eq "0" "$I_RC"
+t "KIT_ALLOW_MNT=1 prints warning" assert_contains "$I_OUT" "/mnt/"
+
+i_run "$work" rust myproj3 --yes
+t "next steps drops bogus --profile dev" bash -c '[[ "$1" != *"--profile dev"* ]]' _ "$I_OUT"
+t "next steps suggests docker compose up dev" assert_contains "$I_OUT" "docker compose up dev"
+
+i_run "$work" rust dryguards --dry-run
+t "dry-run uses -- guard on mkdir" assert_contains "$I_OUT" "mkdir -p --"
+t "dry-run uses -- guard on cp -r" assert_contains "$I_OUT" "cp -r --"
+t "dry-run uses -- guard on chmod" assert_contains "$I_OUT" "chmod +x --"
+
 suite_done "init-project"
