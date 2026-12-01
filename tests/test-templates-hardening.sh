@@ -14,7 +14,6 @@ TPL="$HERE/../templates"
 # --- Go stack -----------------------------------------------------------------
 
 go_df="$(<"$TPL/go/Dockerfile")"
-go_mod="$(<"$TPL/go/go.mod")"
 go_main="$(<"$TPL/go/main.go")"
 go_di="$(<"$TPL/go/.dockerignore")"
 go_cmp="$(<"$TPL/go/docker-compose.yml")"
@@ -50,7 +49,6 @@ done
 nts_df="$(<"$TPL/node-ts/Dockerfile")"
 nts_ts="$(<"$TPL/node-ts/src/index.ts")"
 nts_tsconfig="$(<"$TPL/node-ts/tsconfig.json")"
-nts_pkg="$(<"$TPL/node-ts/package.json")"
 nts_di="$(<"$TPL/node-ts/.dockerignore")"
 nts_cmp="$(<"$TPL/node-ts/docker-compose.yml")"
 

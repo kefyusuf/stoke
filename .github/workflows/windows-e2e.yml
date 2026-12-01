@@ -74,17 +74,26 @@ jobs:
           # user - always pass -u kitrunner explicitly (kit scripts refuse root)
           wsl -d $d -u kitrunner -- bash -lc "cd ~/work/kit && ./tests/run-tests.sh"
 
-      - name: windows-context.ps1 -DryRun contract (Windows side)
+      - name: windows-context.ps1 & setup-wsl.ps1 -DryRun contracts (Windows side)
         shell: pwsh
         timeout-minutes: 5
         run: |
           ./setup/windows-context.ps1 -Distro ${{ matrix.distro }} -DryRun
+          ./setup/setup-wsl.ps1 -Distro ${{ matrix.distro }} -SkipWslConfig -DryRun
 
       - name: setup-engine.sh --yes in a fresh distro
         shell: pwsh
         timeout-minutes: 20
         run: |
           wsl -d ${{ matrix.distro }} -u kitrunner -- bash -lc "cd ~/work/kit && ./setup/setup-engine.sh --yes"
+
+      - name: doctor, protect-distro, and init-project smoke in WSL2
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          wsl -d ${{ matrix.distro }} -u kitrunner -- bash -lc "cd ~/work/kit && ./setup/protect-distro.sh check"
+          wsl -d ${{ matrix.distro }} -u kitrunner -- bash -lc "cd ~/work/kit && ./setup/doctor.sh"
+          wsl -d ${{ matrix.distro }} -u kitrunner -- bash -lc "cd ~/work/kit && ./setup/init-project.sh go smoke-go /tmp/smoke-go --yes && test -f /tmp/smoke-go/.env && test -x /tmp/smoke-go/build.sh && rm -rf /tmp/smoke-go"
 
       # The bridge's REAL path, not just -DryRun: drop-in + listener + Windows
       # context. Proves fd:// socket activation survives (bare -H fd parses as

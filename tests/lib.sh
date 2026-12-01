@@ -50,9 +50,25 @@ SB_BIN=""
 STUB_LOG=""
 REAL_CHMOD="$(command -v chmod 2>/dev/null || echo chmod)"
 REAL_MKTEMP="$(command -v mktemp 2>/dev/null || echo mktemp)"
+REAL_RM="$(command -v rm 2>/dev/null || echo rm)"
+_LIB_TMPDIRS=()
+
+_lib_cleanup() {
+  if [[ ${#_LIB_TMPDIRS[@]} -gt 0 ]]; then
+    "$REAL_RM" -rf -- "${_LIB_TMPDIRS[@]}" 2>/dev/null || true
+  fi
+}
+trap _lib_cleanup EXIT
+
+lib_mktemp_dir() {
+  local dir; dir="$("$REAL_MKTEMP" -d)"
+  _LIB_TMPDIRS+=("$dir")
+  printf '%s\n' "$dir"
+}
 
 sandbox_new() {
   local dir; dir="$("$REAL_MKTEMP" -d)"
+  _LIB_TMPDIRS+=("$dir")
   SB_BIN="$dir/bin"
   STUB_LOG="$dir/commands.log"
   mkdir -p "$SB_BIN"

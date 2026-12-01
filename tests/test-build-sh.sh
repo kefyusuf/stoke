@@ -22,7 +22,7 @@ b_run() {
   sandbox_new
   sandbox_path
   stub_cmd docker ''
-  B_OUT="$( ( cd "$dir"
+  B_OUT="$( ( cd "$dir" || exit
              for pair in ${B_ENV:-}; do export "${pair%%=*}"="${pair#*=}"; done
              bash "$BUILD" "$@" </dev/null ) 2>&1 )"
   B_RC=$?
@@ -62,10 +62,10 @@ B_ENV=""
 
 # .env is untrusted input: unknown keys are ignored, values never eval'd
 proj="$(new_project proj-delta)"
-printf 'EVIL=$(rm -rf /tmp/should-not-run)\nCACHE_REF=127.0.0.1:5000/delta:buildcache\n' > "$proj/.env"
+printf 'EVIL=$(touch %s/pwned)\nCACHE_REF=127.0.0.1:5000/delta:buildcache\n' "$proj" > "$proj/.env"
 b_run "$proj"
 t "unknown .env keys ignored, values not eval'd" \
-  assert_eq "0" "$(grep -c 'rm -rf' <<<"$(sandbox_calls)")"
+  bash -c '[[ ! -e "$1" ]]' _ "$proj/pwned"
 t "allowlisted .env key still applied" \
   assert_contains "$(sandbox_calls)" "ref=127.0.0.1:5000/delta:buildcache"
 
