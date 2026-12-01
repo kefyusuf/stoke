@@ -8,6 +8,10 @@ name = "app"
 path = "src/main.rs"
 
 [dependencies]
-# One small dependency so the lockfile/registry-cache pattern is exercised;
-# replace with your real dependency tree.
+# Minimal demo-only single-threaded HTTP server (no request/body timeouts).
+# For production workloads, replace with axum/actix-web + tower-http timeouts.
 tiny_http = "0.12"
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[profile.release]
+strip = true

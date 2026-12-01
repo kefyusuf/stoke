@@ -20,9 +20,9 @@ WORKDIR /app
 FROM base AS deps
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    cargo build --release \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    cargo build --release --locked \
     # Drop the dummy's own binary so the real build can't mistake it for fresh
     # output (cargo freshness is mtime-based and COPY preserves old mtimes).
     && rm -f target/release/app target/release/deps/app-*
@@ -31,8 +31,9 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
 FROM deps AS dev
 COPY . .
 # Hot reload (optional): uncomment to add cargo-watch, then CMD below:
-# RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+# RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
 #     cargo install cargo-watch --locked
+EXPOSE 3000
 CMD ["cargo", "run"]
 
 # --- build: real compile ----------------------------------------------------------
@@ -43,18 +44,20 @@ CMD ["cargo", "run"]
 #      mounts do not persist into image layers.
 FROM deps AS build
 COPY . .
-RUN find src Cargo.toml -exec touch {} + \
-    && cargo build --release \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    find src Cargo.toml -exec touch {} + \
+    && cargo build --release --locked \
     && mkdir -p /out && cp target/release/app /out/app
 
 # --- prod: alpine + static binary, non-root ---------------------------------------
 # Pinned (supply-chain hardening): bump tag+digest together via
-# `docker buildx imagetools inspect alpine:3.20`.
+# `docker buildx imagetools inspect alpine:3.24`.
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS prod
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/app /usr/local/bin/app
-USER nobody
+USER 65534:65534
 EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/app"]
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD wget -qO- "http://127.0.0.1:${PORT:-3000}/" >/dev/null 2>&1 || exit 1
+  CMD wget -qO- "http://127.0.0.1:${PORT:-3000}/healthz" >/dev/null 2>&1 || exit 1
