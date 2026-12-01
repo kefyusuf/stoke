@@ -6,24 +6,27 @@ Türkçe README: [README.tr.md](README.tr.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![ci](https://github.com/kefyusuf/stoke/actions/workflows/ci.yml/badge.svg)](https://github.com/kefyusuf/stoke/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/kefyusuf/stoke/actions/workflows/codeql.yml/badge.svg)](https://github.com/kefyusuf/stoke/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kefyusuf/stoke/badge)](https://scorecard.dev/viewer/?uri=github.com/kefyusuf/stoke)
 
 > ⚠️ **Review before running.** These scripts make system-level changes (Windows
 > features, apt/systemd inside WSL, root-owned files). The intended workflow is
 > read-then-run — [SECURITY.md](SECURITY.md) lists exactly what each script touches.
-> Safety net built in: every setup and teardown script has `--dry-run` (preview,
-> changes nothing), shows its plan and asks `[y/N]` before the first change, and
-> `setup/teardown.sh` reverses the kit when you want out. (`verify.sh` is a live
-> benchmark — it builds and times real images by design.)
+> Safety net built in: every setup, guard, scaffolding, and teardown script has
+> `--dry-run` (preview, changes nothing), shows its plan and asks `[y/N]` before
+> the first change, and `setup/teardown.sh` reverses Docker Engine, `cache-stack`,
+> and the Windows bridge in ownership-aware order (while `/var/lib/docker`,
+> `.wslconfig`, Windows WSL features/distros, and `setup-nerdctl.sh` stay opt-in or
+> manual). (`verify.sh` is a live benchmark — it builds and times real images by design.)
 
 ## Why
 
 | Problem | This kit |
 |---|---|
-| Docker Desktop idles at ~2–3 GB RAM and keeps waking the CPU | Run plain Docker Engine inside WSL2 — community measurements show roughly **half the resource usage**, and `.wslconfig` gives you an official hard cap on the VM |
+| Docker Desktop can hold ~2–3 GB idle RAM without Resource Saver / active VM limits and runs GUI background services | Run plain Docker Engine inside WSL2 — community measurements show roughly **half the resource usage**, `.wslconfig` gives an official hard VM cap, and no Desktop background daemons run |
 | Builds from `/mnt/c` are ~5× slower (9P filesystem boundary) | Keep sources in the WSL2 ext4 filesystem — nearly native Linux I/O |
-| CI starts from a cold cache on every run | One BuildKit cache ref (`type=registry, mode=max`) shared by local and CI: **whoever builds first warms it for everyone** |
-| Base images re-downloaded on every machine | Optional pull-through registry mirror caches Docker Hub locally |
+| CI starts from a cold cache on every run | One BuildKit cache ref (`type=registry, mode=max`) via a CI-reachable registry: **CI's default branch warms `:buildcache`; PRs and devs import safely without poisoning** |
+| Base images re-downloaded on every machine | Optional loopback pull-through mirror (`127.0.0.1:5001`) caches Docker Hub pulls for this host (see [docs/registry-mirror.md](docs/registry-mirror.md) for team-wide options) |
 | Docker Desktop needs a paid license at 250+ employees or $10M+ revenue | Docker Engine is Apache-2.0 — nothing to license |
 
 Full claim-by-claim citations: [docs/evidence.md](docs/evidence.md)
@@ -107,6 +110,7 @@ Prerequisites: Windows 10 21H2+ or Windows 11, admin PowerShell, ~10 GB disk.
    ```bash
    ./setup/init-project.sh rust myapp    # stacks: rust | go | node-ts
    cd myapp && ./build.sh                # CACHE_REF already in .env
+   ./build.sh -- --target prod           # pass extra buildx args after '--' (build.ps1: -ExtraArgs '--target','prod')
    ```
    or copy `templates/Dockerfile` + `templates/build.sh` manually.
 5. **Prove it works**:
@@ -138,6 +142,12 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 > fully-parallel both work — checklist, port rules and rollback in
 > [docs/migration.md](docs/migration.md).
 
+## Security & Quality Guarantees
+
+- **Supply-chain integrity:** Docker APT signing key fingerprint verification (`setup-engine.sh`), fail-closed per-arch SHA-256 tarball verification (`setup-nerdctl.sh`), digest-pinned container images (`@sha256:...`), commit-SHA-pinned GitHub Actions, and keyless Sigstore OIDC build-provenance attestations (`gh attestation verify`, see [SECURITY.md](SECURITY.md) & [docs/releasing.md](docs/releasing.md)).
+- **Hardened runtime templates & cache stack:** Non-root numeric `USER` (`1000:1000` / `65534:65534`), graceful `SIGTERM`/`SIGINT` shutdown, `/healthz` probes, HTTP timeouts, CIS-hardened Compose defaults (`read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, resource & log caps), and `registry:3` with garbage collection + read-only proxy mirror.
+- **Automated verification in CI:** 19 Bash contract suites + Pester v5 PowerShell unit tests (`tests/powershell/`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, real prod/dev template HTTP smoke tests, and nightly real-WSL2 E2E on `Ubuntu-22.04` and `Ubuntu-24.04`.
+
 ## Repo map
 
 | Path | Purpose |
@@ -153,13 +163,13 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 | `setup/init-project.sh` | Project scaffolder: stack template + wrappers + project-scoped `.env` |
 | `setup/windows-context.ps1` | Opt-in Windows-side access via unauthenticated loopback TCP (`127.0.0.1:2375`, root-equivalent for local processes; `-Undo` reverses) |
 | `setup/teardown.sh` | Reverses kit mutations in safe order; keeps pre-existing resources via the ownership record (data/config deletes strictly opt-in) |
-| `cache-stack/` | Local cache registry + pull-through mirror (compose) |
+| `cache-stack/` | `registry:3` (digest-pinned, read-only hardened, GC-enabled) + pull-through mirror (`127.0.0.1` only) |
 | `templates/` | Generic multi-stage Dockerfile + cache-aware build wrappers |
-| `templates/node-ts/` | Runnable Node/TS sample: prod + dev targets, pnpm store cache mounts, compose dev server |
-| `templates/rust/` | Runnable Rust sample: dummy-crate deps stage (image layer), cargo registry/git cache mounts, musl static binary |
-| `templates/go/` | Runnable Go sample: deps-layer module cache + GOCACHE mount, `scratch` prod image |
+| `templates/node-ts/` | Runnable Node 26 + TypeScript 7 sample: prod + dev targets, `/pnpm/store` cache mount, `/healthz`, graceful shutdown, `USER 1000:1000`, CIS-hardened compose |
+| `templates/rust/` | Runnable Rust sample: dummy-crate deps layer, `sharing=locked` cargo registry/git mounts, musl static binary, `ctrlc` graceful shutdown, `/healthz`, `USER 65534:65534`, CIS-hardened compose |
+| `templates/go/` | Runnable Go sample: `deps`-layer module cache + `GOCACHE` mount, `TARGETOS`/`TARGETARCH`, `scratch` prod image, `/healthz`, graceful shutdown, `USER 65534:65534`, CIS-hardened compose |
 | `ci/` | GitHub Actions (registry & gha cache) and GitLab CI templates |
-| `tests/` | Zero-dependency unit suite for the scripts' guard/dry-run/consent/ownership/teardown/cache-policy contracts (runs in CI) |
+| `tests/` | 19 Bash contract suites + Pester v5 PowerShell suite (`tests/powershell/`) covering guards, dry-run, consent, ownership, teardown, cache-policy, templates, workflows, docs, and governance |
 | `docs/` | Evidence, CLI/env reference, deep-dive guides, FAQ |
 
 ## Documentation
@@ -173,6 +183,7 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 - [docs/migration.md](docs/migration.md) — living with Docker Desktop: installed-but-idle or fully parallel ([TR](docs/migration.tr.md))
 - [docs/faq.md](docs/faq.md) — troubleshooting (VMMEM, permissions, cache misses…) ([TR](docs/faq.tr.md))
 - [docs/releasing.md](docs/releasing.md) — the release ritual and artifact attestations ([TR](docs/releasing.tr.md))
+- Governance & project history: [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Requirements
 

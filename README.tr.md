@@ -6,24 +6,27 @@ English README: [README.md](README.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![ci](https://github.com/kefyusuf/stoke/actions/workflows/ci.yml/badge.svg)](https://github.com/kefyusuf/stoke/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/kefyusuf/stoke/actions/workflows/codeql.yml/badge.svg)](https://github.com/kefyusuf/stoke/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kefyusuf/stoke/badge)](https://scorecard.dev/viewer/?uri=github.com/kefyusuf/stoke)
 
 > ⚠️ **Çalıştırmadan önce okuyun.** Bu scriptler sistem düzeyinde değişiklik yapar
 > (Windows özellikleri, WSL içi apt/systemd, root sahipli dosyalar). Amaçlanan akış
 > oku-sonra-koştur — her scriptin neye dokunduğu: [SECURITY.md](SECURITY.md).
-> Güvenlik ağı hazır: her kurulum ve kaldırma scriptinde `--dry-run` var (önizleme,
-> hiçbir şey değiştirmez), ilk değişiklikten önce planı gösterip `[y/N]` sorar ve
-> işi bitince `setup/teardown.sh` kiti geri alır. (`verify.sh` canlı bir benchmark'tır —
-> tasarımı gereği gerçek imajlar derler ve süre ölçer.)
+> Güvenlik ağı hazır: her kurulum, koruma, iskelet ve kaldırma scriptinde `--dry-run`
+> var (önizleme, hiçbir şey değiştirmez), ilk değişiklikten önce planı gösterip
+> `[y/N]` sorar ve `setup/teardown.sh` Docker Engine, `cache-stack` ve Windows
+> köprüsünü sahiplik-duyarlı sırayla geri alır (`/var/lib/docker`, `.wslconfig`,
+> Windows WSL özellikleri/distroları ve `setup-nerdctl.sh` ise opt-in veya manuel kalır).
+> (`verify.sh` canlı bir benchmark'tır — tasarımı gereği gerçek imajlar derler ve süre ölçer.)
 
 ## Neden
 
 | Sorun | Bu kit |
 |---|---|
-| Docker Desktop boşta ~2–3 GB RAM tutar, arka planda CPU'yu uyandırır | WSL2 içinde düz Docker Engine çalıştır — topluluk ölçümlerinde kaynak kullanımı yaklaşık **yarıya iniyor**; `.wslconfig` ise VM'e resmi bir üst sınır koyar |
+| Docker Desktop, Resource Saver veya aktif VM sınırı olmadan boşta ~2–3 GB RAM tutabilir ve GUI arka plan servisleri çalıştırır | WSL2 içinde düz Docker Engine çalıştır — topluluk ölçümlerinde kaynak kullanımı yaklaşık **yarıya iniyor**, `.wslconfig` VM'e resmi üst sınır koyar ve Desktop arka plan servisleri çalışmaz |
 | `/mnt/c` üzerinden build ~5x yavaş (9P dosya sistemi sınırı) | Kaynakları WSL2 ext4 dosya sisteminde tut — neredeyse native Linux I/O |
-| CI her koşuda soğuk cache ile başlar | Yerel ve CI'nin paylaştığı tek BuildKit cache ref'i (`type=registry, mode=max`): **ilk build eden herkese ısıtır** |
-| Base image'lar her makinede yeniden indirilir | Opsiyonel pull-through registry mirror Docker Hub'ı yerelde tutar |
+| CI her koşuda soğuk cache ile başlar | CI'nin eriştiği bir registry üzerinden paylaşılan tek BuildKit cache ref'i (`type=registry, mode=max`): **CI ana dalı `:buildcache`'i ısıtır; PR'lar ve geliştiriciler cache'i zehirlemeden güvenle okur** |
+| Base image'lar her makinede yeniden indirilir | Opsiyonel loopback pull-through mirror (`127.0.0.1:5001`) Docker Hub pull'larını bu host için önbellekler (ekip geneli için [docs/registry-mirror.tr.md](docs/registry-mirror.tr.md)) |
 | Docker Desktop 250+ çalışan veya 10M$+ ciroya lisans ister | Docker Engine Apache-2.0 — lisans derdi yok |
 
 Tüm iddiaların kaynakları: [docs/evidence.tr.md](docs/evidence.tr.md)
@@ -106,6 +109,7 @@ Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>
    ```bash
    ./setup/init-project.sh rust myapp    # stack'ler: rust | go | node-ts
    cd myapp && ./build.sh                # CACHE_REF zaten .env'de
+   ./build.sh -- --target prod           # ek buildx argümanları '--' sonrası (build.ps1: -ExtraArgs '--target','prod')
    ```
    ya da `templates/Dockerfile` + `templates/build.sh`'i elle kopyala.
 5. **Çalıştığını kanıtla**:
@@ -137,6 +141,12 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 > paralel ikisi de çalışır — kontrol listesi, port kuralları ve geri dönüş:
 > [docs/migration.tr.md](docs/migration.tr.md).
 
+## Güvenlik ve Kalite Garantileri
+
+- **Tedarik zinciri bütünlüğü:** Docker APT imza anahtarı parmak izi doğrulaması (`setup-engine.sh`), fail-closed mimari bazlı SHA-256 tarball doğrulaması (`setup-nerdctl.sh`), digest sabitli konteyner imajları (`@sha256:...`), commit-SHA sabitli GitHub Actions ve anahtarsız Sigstore OIDC build-provenance attestation'ları (`gh attestation verify`, bkz. [SECURITY.md](SECURITY.md) & [docs/releasing.tr.md](docs/releasing.tr.md)).
+- **Sertleştirilmiş şablonlar ve cache stack:** Root-olmayan sayısal `USER` (`1000:1000` / `65534:65534`), `SIGTERM`/`SIGINT` ile düzgün kapanma, `/healthz` uçları, HTTP zaman aşımları, CIS uyumlu Compose varsayılanları (`read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, kaynak/log sınırları) ve çöp toplamalı `registry:3` + salt-okunur proxy mirror.
+- **CI'da otomatik doğrulama:** 19 Bash sözleşme test seti + Pester v5 PowerShell testleri (`tests/powershell/`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, prod/dev şablon HTTP duman testleri ve `Ubuntu-22.04` / `Ubuntu-24.04` üzerinde gecelik gerçek WSL2 E2E testleri.
+
 ## Repo haritası
 
 | Yol | Amaç |
@@ -152,13 +162,13 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 | `setup/init-project.sh` | Proje iskeletleyici: stack şablonu + sarmalayıcılar + proje-özel `.env` |
 | `setup/windows-context.ps1` | Kit motoruna opt-in Windows erişimi (kimlik doğrulamasız loopback TCP `127.0.0.1:2375`, yerel işlemler için root eşdeğer; `-Undo` geri alır) |
 | `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; sahiplik kaydı sayesinde önceden var olan kaynakları korur (veri/config silme kesinlikle opt-in) |
-| `cache-stack/` | Yerel cache registry + pull-through mirror (compose) |
+| `cache-stack/` | `registry:3` (digest sabitli, read-only sertleştirilmiş, GC açık) + pull-through mirror (yalnızca `127.0.0.1`) |
 | `templates/` | Genel multi-stage Dockerfile + cache uyumlu build sarmalayıcıları |
-| `templates/node-ts/` | Çalışan Node/TS örneği: prod + dev target'lar, pnpm store cache mount'ları, compose dev sunucusu |
-| `templates/rust/` | Çalışan Rust örneği: dummy-crate deps stage (imaj katmanı), cargo registry/git cache mount'ları, musl statik binary |
-| `templates/go/` | Çalışan Go örneği: deps-katmanı modül önbelleği + GOCACHE mount, `scratch` prod imajı |
+| `templates/node-ts/` | Çalışan Node 26 + TypeScript 7 örneği: prod + dev target'lar, `/pnpm/store` cache mount, `/healthz`, düzgün kapanma, `USER 1000:1000`, CIS sertleştirilmiş compose |
+| `templates/rust/` | Çalışan Rust örneği: dummy-crate deps katmanı, `sharing=locked` cargo registry/git mount'ları, musl statik binary, `ctrlc` kapanma, `/healthz`, `USER 65534:65534`, CIS sertleştirilmiş compose |
+| `templates/go/` | Çalışan Go örneği: `deps`-katmanı modül önbelleği + `GOCACHE` mount, `TARGETOS`/`TARGETARCH`, `scratch` prod imajı, `/healthz`, düzgün kapanma, `USER 65534:65534`, CIS sertleştirilmiş compose |
 | `ci/` | GitHub Actions (registry ve gha cache) ve GitLab CI şablonları |
-| `tests/` | Scriptlerin guard/dry-run/consent/ownership/teardown/cache-policy sözleşmeleri için sıfır-bağımlılık birim testleri (CI'da çalışır) |
+| `tests/` | 19 Bash sözleşme seti + Pester v5 PowerShell seti (`tests/powershell/`): guard, dry-run, onay, sahiplik, teardown, cache-politikası, şablon, workflow, doküman ve yönetişim testleri |
 | `docs/` | Kanıtlar, CLI/ortam değişkeni referansı, derinlemesine rehberler, SSS |
 
 ## Dokümantasyon
@@ -172,6 +182,7 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 - [docs/migration.tr.md](docs/migration.tr.md) — Docker Desktop ile bir arada yaşama: kurulu-ama-kapalı veya tam paralel ([EN](docs/migration.md))
 - [docs/faq.tr.md](docs/faq.tr.md) — sorun giderme (VMMEM, izinler, cache ıskalamalar…) ([EN](docs/faq.md))
 - [docs/releasing.tr.md](docs/releasing.tr.md) — sürüm çıkarma ritüeli ve artifact attestation'lar ([EN](docs/releasing.md))
+- Yönetişim ve proje geçmişi: [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Gereksinimler
 
