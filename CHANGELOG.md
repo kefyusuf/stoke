@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to stoke. Format loosely follows
+All notable changes to stoke. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are semver-ish
 (the kit is scripts + templates, so "breaking" = a template/setup contract change).
 
@@ -8,6 +8,10 @@ All notable changes to stoke. Format loosely follows
 
 ### Added
 
+- Consolidated CLI & environment-variable reference ([docs/reference.md](docs/reference.md) and [docs/reference.tr.md](docs/reference.tr.md))
+- CodeQL workflow (`actions`, `javascript-typescript`, `go`) and Dependabot coverage for `docker-compose` (`/cache-stack`), `npm`, `cargo`, and `gomod`
+- Cross-platform Pester v5 PowerShell unit tests (`tests/powershell/PowerShellScripts.Tests.ps1`), doc-contract tests (`tests/test-docs-contract.sh`), and governance/hygiene contract tests (`tests/test-governance.sh`)
+- `ci` hardening: `hadolint`, `actionlint`, `yamllint`, `docker compose config`, and explicit `deny-licenses` in `dependency-review.yml`
 - Cache trust policy, documented and pinned: `docs/cache-guide.md` gains a
   "Cache trust policy" section (one trusted writer per shared ref; PR/MR
   import-only on the registry backend; GHA branch isolation, read-only
@@ -24,6 +28,19 @@ All notable changes to stoke. Format loosely follows
   secrets and the whole template matrix (matrix renames can't weaken the gate)
 - CI: PSScriptAnalyzer lint for the PowerShell scripts (Write-Host excluded
   by design - colored console UI; settings in `PSScriptAnalyzerSettings.psd1`)
+
+### Changed
+
+- Hardened all shell scripts (`setup-engine.sh`, `setup-nerdctl.sh`, `protect-distro.sh`, `init-project.sh`, `doctor.sh`, `verify.sh`, `teardown.sh`), PowerShell scripts (`setup-wsl.ps1`, `windows-context.ps1`), build wrappers (`build.sh`, `build.ps1`), stack templates (`node-ts`, `rust`, `go`), and `cache-stack` compose configs
+- Documented the Buildx `docker-container` + `--driver-opt network=host` (or `containerd-snapshotter`) prerequisite across README, setup, cache, and FAQ docs
+- Release workflow (`release.yml`) enforces a pre-release `verify` gate and publishes atomically via `--draft` after build-provenance attestation
+- Reconciled `SECURITY.md` (added direct private reporting URL, SLAs, threat model, and release verification commands), completed Contributor Covenant v2.1 Enforcement Guidelines in `CODE_OF_CONDUCT.md`, and updated repo/CI hygiene files
+
+### Fixed
+
+- Fixed `.env` precedence, input validation, and `--` arg handling in `templates/build.sh` and `templates/build.ps1`
+- Fixed template healthchecks, graceful shutdown (`SIGTERM`/`SIGINT`), non-root numeric `USER`, and stale lockfiles
+- Fixed EN/TR documentation drift, broken commands (`PUSH=1`, `/pnpm/store`, `sudo protect-distro.sh fix`), and evidence citations (`Resource Saver`, standalone CLI licensing)
 
 ### Fixed
 
@@ -121,9 +138,9 @@ First public release.
 - SIGPIPE (rc 141) when piping into `kit_run ... tee` in dry-run mode; file
   writes use the herestring pattern (documented in the lib)
 
-## 0.1.0 - 2026-11-05 (pre-public history)
+## [0.1.0] - 2026-11-05
 
-First public release.
+Initial pre-public history.
 
 ### Added
 
@@ -155,5 +172,7 @@ First public release.
 - Docker Desktop can stay installed (idle or parallel) — see
   [docs/migration.md](docs/migration.md)
 
-[1.1.0]: https://github.com/kefyusuf/stoke/releases/tag/v1.1.0
-[1.0.0]: https://github.com/kefyusuf/stoke/releases/tag/v1.0.0
+[Unreleased]: https://github.com/kefyusuf/stoke/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/kefyusuf/stoke/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/kefyusuf/stoke/compare/v0.1.0...v1.0.0
+[0.1.0]: https://github.com/kefyusuf/stoke/releases/tag/v0.1.0

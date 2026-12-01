@@ -11,9 +11,14 @@ setup/local-*
 *.wslconfig.bak
 daemon.json.bak
 
-# Scratch dirs used while benchmarking
+# Scratch dirs and local build/scaffolding outputs or secrets
 .tmp/
 *.log
+.env
+.env.*
+node_modules/
+target/
+dist/
 
 # Local launch/marketing drafts - intentionally never published from here
 .local/
