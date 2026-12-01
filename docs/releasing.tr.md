@@ -20,12 +20,12 @@ olarak yayımlar.
    git tag vX.Y.Z
    git push origin main vX.Y.Z
    ```
-3. **İzle**: `release` workflow'unu `gh run watch`. Bir dakikadan kısa sürer
-   ve şu asset'lerle release'i yayınlar:
+3. **İzle**: `release` workflow'unu `gh run watch` ile izle. `verify` kapısı geçtikten
+   sonra varlıkları üretir, taslak release oluşturur ve şu asset'lerle yayımlar:
    - `stoke-X.Y.Z.tar.gz` (kaynak tarball)
    - `stoke-X.Y.Z.tar.gz.sha256`
    - `attestation.intoto.jsonl` (build provenance)
-   - otomatik notlar (`--generate-notes`)
+   - otomatik notlar (`--generate-notes`; dilersen yayım sonrası release açıklamasını `CHANGELOG.md`'deki derlenmiş bölümle güncelleyebilirsin)
 4. **Lokalde sağlama yap**:
    ```bash
    gh release download vX.Y.Z -p "*.tar.gz" -p "*.sha256" -p "*.intoto.jsonl"
@@ -53,11 +53,11 @@ git config --global user.signingkey ~/.ssh/id_ed25519.pub
 # public key'i github.com -> Settings -> SSH keys -> "Signing key" olarak kaydet
 
 git tag -s vX.Y.Z          # imzalar (SSH: -s, user.signingkey'i kullanır)
-git push --force origin vX.Y.Z   # force yalnızca henüz indirilmemiş tag'e
+git push origin vX.Y.Z     # yeni imzalı tag'i temizce push et
 ```
 
-Alışkanlığı bir sonraki sürümden itibaren edin; yayımlanmış tag'leri
-yeniden yazma.
+Alışkanlığı bir sonraki sürümden itibaren edin; yayımlanmış tag'leri asla yeniden
+yazma veya force-push yapma (düzeltme gerekirse `vX.Y.(Z+1)` gibi yeni patch tag'i aç).
 
 ## Scorecard ne görür
 

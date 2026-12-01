@@ -18,10 +18,11 @@ see the triage table below.
 bash tests/run-tests.sh          # unit suites for the script contracts
 ```
 
-CI runs on every push: shellcheck (style severity), PSScriptAnalyzer for the
-PowerShell scripts, `bash -n`, the unit test suites, YAML parse, markdown link
-check, a gitleaks secret scan, and a real build + HTTP smoke of every template
-— mirror that locally before opening a PR:
+CI runs on every push: shellcheck (style severity on shipped scripts; warning severity
+on `tests/*.sh`), PSScriptAnalyzer + Pester v5 for the PowerShell scripts, `bash -n`,
+`hadolint`, `actionlint`, `yamllint`, `docker compose config`, the unit test suites,
+YAML parse, markdown link check, a gitleaks secret scan, CodeQL, dependency-review,
+and a real build + HTTP smoke of every template — mirror that locally before opening a PR:
 
 ```bash
 # (Git Bash on Windows: prefix the docker line with MSYS_NO_PATHCONV=1
@@ -49,9 +50,12 @@ runner. A red run is a **signal, not a crisis** — triage by which step failed:
 
 | Failed step | Meaning | Typical fix |
 |---|---|---|
-| Install WSL2 + Ubuntu-22.04 | runner image / WSL action drift | bump the action pin; almost never a kit change |
+| Install WSL2 + Ubuntu-22.04 / Ubuntu-24.04 | runner image / WSL action drift | bump the action pin; almost never a kit change |
 | Copy repo into the distro | runner networking / pwsh path math | inspect that step's snippet; unit tests already passed |
+| `windows-context.ps1 & setup-wsl.ps1 -DryRun` | PowerShell parameter/dry-run regression | run `Invoke-Pester tests/powershell` locally |
 | `setup-engine.sh` | upstream apt/Docker drift **or** kit regression | check Docker repo availability; run the unit suites |
+| `doctor, protect-distro, and init-project smoke` | regression in health checks, guard, or template scaffolding | run `tests/test-doctor.sh`, `tests/test-protect-distro.sh`, `tests/test-init-project.sh` |
+| `windows-context.ps1 real bridge` / `-Undo` | regression in loopback drop-in (`fd://` / `2375`) or `kit-wsl` context | verify systemd drop-in syntax and exit-code context checks |
 | `verify.sh` | kit regression in the cache path | bisect against the last green nightly |
 | `teardown.sh` | regression in the reversal path | treat as release-blocking |
 

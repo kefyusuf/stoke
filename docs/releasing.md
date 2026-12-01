@@ -19,12 +19,12 @@ identity — no personal key to manage, no secrets in CI), uploads all assets (i
    git tag vX.Y.Z
    git push origin main vX.Y.Z
    ```
-3. **Watch**: `gh run watch` on the `release` workflow. It finishes in
-   under a minute and publishes the release with:
+3. **Watch**: `gh run watch` on the `release` workflow. After the `verify` gate
+   passes, it builds the assets, creates a draft release, and publishes it with:
    - `stoke-X.Y.Z.tar.gz` (source tarball)
    - `stoke-X.Y.Z.tar.gz.sha256`
    - `attestation.intoto.jsonl` (build provenance)
-   - auto-generated notes (`--generate-notes`)
+   - auto-generated notes (`--generate-notes`; optionally edit the release notes afterward to include the curated section from `CHANGELOG.md`)
 4. **Sanity-check locally**:
    ```bash
    gh release download vX.Y.Z -p "*.tar.gz" -p "*.sha256" -p "*.intoto.jsonl"
@@ -50,11 +50,11 @@ git config --global user.signingkey ~/.ssh/id_ed25519.pub
 # register the public key at github.com -> Settings -> SSH keys -> "Signing key"
 
 git tag -s vX.Y.Z          # actually signs (SSH: -s uses user.signingkey)
-git push --force origin vX.Y.Z   # only ever force on a not-yet-downloaded tag
+git push origin vX.Y.Z     # push the new signed tag cleanly
 ```
 
-Establish the habit from the next release on; do not rewrite already
-published tags.
+Establish the habit from the next release on; never rewrite or force-push already
+published tags (cut a new patch tag such as `vX.Y.(Z+1)` if a tag needs correction).
 
 ## What Scorecard sees
 
