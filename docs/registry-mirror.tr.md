@@ -1,12 +1,16 @@
 # Registry pull-through mirror
 
-Base image'lar (`alpine`, `node`, `python`, …) her geliştirici ve her CI runner'ı
-tarafından yeniden indirilir. Pull-through mirror tek yerel kopya tutar: ilk pull
-Docker Hub'dan getirir ve cache'ler, herkes mirror'dan çeker.
+English: [registry-mirror.md](registry-mirror.md)
+
+Base image'lar (`alpine`, `node`, `python`, …) aksi halde her seferinde baştan
+indirilir. Pull-through mirror yerel bir kopya tutar: ilk pull Docker Hub'dan getirir ve
+önbelleğe alır; sonraki pull'lar buradan gelir. Paketteki compose dosyası
+`127.0.0.1:5001` bağladığı için **yalnızca bu hosta** hizmet verir; geliştirici
+makineleri ve CI runner'ları arasında ekip-geneli paylaşım için TLS açık bir LAN/bulut
+sunucusuna mirror veya Harbor proxy cache kurmak gerekir.
 
 Bu kitteki kurulum: proxy modunda resmi `registry:3` imajı. Referans:
 [Docker — mirror the Docker Hub library](https://docs.docker.com/docker-hub/image-library/mirror/).
-Türkçe: bu sayfa. English: [registry-mirror.md](registry-mirror.md).
 
 ## Mirror'ı çalıştır
 
@@ -67,7 +71,7 @@ edilir — bu yerel deployment için TLS kurulumu gerekmez.
    kez çekmeden mirror'da var olmaz.
 
 Çoklu upstream, push-through veya ekip-geneli deployment gerekiyorsa
-[Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)
+[Harbor proxy cache](https://goharbor.io/docs/main/administration/configure-proxy-cache/)
 veya [rpardini/docker-registry-proxy](https://github.com/rpardini/docker-registry-proxy)'ye
 geçin — kitin local-first tasarımının kapsamı dışındadır.
 
@@ -75,9 +79,9 @@ geçin — kitin local-first tasarımının kapsamı dışındadır.
 
 ```bash
 docker compose -f cache-stack/docker-compose.mirror.yml up -d
-docker pull alpine:3.20                 # ilk pull: mirror üzerinden getirilir, cache'lenir
+docker pull alpine:3.24                 # ilk pull: mirror üzerinden getirilir, cache'lenir
 docker compose -f cache-stack/docker-compose.mirror.yml down
 docker compose -f cache-stack/docker-compose.mirror.yml up -d
-docker rmi alpine:3.20
-time docker pull alpine:3.20            # ikinci pull: yerel diskten servis edilir
+docker rmi alpine:3.24
+time docker pull alpine:3.24            # ikinci pull: yerel diskten servis edilir
 ```

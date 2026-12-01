@@ -1,5 +1,7 @@
 # Evidence
 
+Türkçe: [evidence.tr.md](evidence.tr.md)
+
 Every performance/licensing claim this kit makes, with sources. Numbers are third-party
 measurements — they vary by machine and workload. `setup/verify.sh` reproduces the two
 claims that matter most (cached build speedup and the registry cache round-trip) on *your*
@@ -9,8 +11,12 @@ hardware.
 
 ### 1. Docker Desktop carries a heavy idle footprint; Engine-in-WSL2 is much lighter
 
-- Docker Desktop with the WSL2 backend consumes roughly **2–3 GB of RAM just idling**;
-  the `VMMEM` process holds ~2 GB after startup and does not release it.
+- Docker Desktop with the WSL2 backend can consume roughly **2–3 GB of RAM idling** on
+  older defaults or active sessions; the `VMMEM` process often holds ~2 GB unless
+  reclaimed. Modern Docker Desktop releases introduced **Resource Saver** mode
+  ([Docker docs — Resource Saver](https://docs.docker.com/desktop/settings-and-maintenance/settings/#resource-saver))
+  to pause the VM after an idle timeout and trim idle RAM, though Desktop still runs
+  GUI/VM management processes when active and carries commercial licensing thresholds.
   Sources: [Docker forums — idle memory usage](https://forums.docker.com/t/docker-desktop-idle-memory-usage/138540),
   [docker/for-win#12944](https://github.com/docker/for-win/issues/12944)
 - Switching from Docker Desktop to a manual Docker Engine install inside WSL2 cut
@@ -51,8 +57,9 @@ hardware.
 - Official registry can run as a pull-through cache via `proxy.remoteurl`; clients opt in
   with `registry-mirrors`. Source: [Docker docs — mirror the Docker Hub library](https://docs.docker.com/docker-hub/image-library/mirror/)
 - Limits: **read-only**, **single upstream**, effective for Docker Hub-style registries;
-  caches only what is pulled through it. Multi-upstream needs e.g.
-  [Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)
+  caches only what is pulled through it, and the bundled `127.0.0.1:5001` compose file
+  serves this host only. Multi-upstream or team-wide caching needs e.g.
+  [Harbor proxy cache](https://goharbor.io/docs/main/administration/configure-proxy-cache/)
   or [docker-registry-proxy](https://github.com/rpardini/docker-registry-proxy).
 
 ### 6. Licensing: Docker Engine removes Docker Desktop's per-seat cost pressure
@@ -62,6 +69,9 @@ hardware.
   Source: [Docker — Desktop license agreement](https://docs.docker.com/subscription-billing/desktop-license/),
   [Docker pricing](https://www.docker.com/pricing/)
 - Docker Engine itself is Apache-2.0 and unrestricted; this kit never installs Docker Desktop.
+- **Windows CLI caveat:** When using the optional `setup/windows-context.ps1` bridge,
+  organizations subject to Docker Desktop licensing should install the standalone open-source `docker.exe` CLI binary
+  rather than reusing the CLI bundled inside Docker Desktop.
 
 ### 7. containerd + nerdctl is the lighter optional path
 
@@ -87,7 +97,7 @@ rerun `setup/verify.sh` on yours and compare.
 
 | What | Result |
 |---|---|
-| `verify.sh` layer-cache speedup | **7×** — warm build 1.3 s vs cold build (incl. base pull) |
+| `verify.sh` layer-cache speedup | **7×** (warm build ~1.3 s vs. cold build **including base-image pull**, not pure build-step layer delta) |
 | `verify.sh` registry round trip | Builder B (fresh, empty store) hit **CACHED** via `--cache-from` — tested twice: under Docker Desktop 29.9.2 and under the in-distro Engine 29.9.3 |
 | Stack templates | **node-ts, rust, go: all 6 targets (prod+dev) built; 3 prod containers answered HTTP 200** in the WSL engine |
 | Real migration | Docker Desktop → Engine-in-WSL2 performed live; both engines ran in parallel during the overlap |
@@ -104,8 +114,11 @@ rerun `setup/verify.sh` on yours and compare.
    builder pulling `cache-from` from that registry — proving cross-builder (local ⇄ CI)
    cache reuse works on your machine.
 
-For the RAM claim, compare Task Manager's `VMMEM` before/after uninstalling Docker
-Desktop with this kit — and set the cap in `.wslconfig` regardless.
+For the RAM claim, measure your own host baseline before and after: check `VmmemWSL` /
+`VMMEM` idle RAM in Windows Task Manager (`Get-Process vmmem*`) and `wsl --status` with
+Docker Desktop vs. with stoke's WSL2 Engine + `.wslconfig` (`memory=` cap and
+`autoMemoryReclaim=gradual`), because idle footprint varies with Resource Saver timeout,
+host RAM size, and distro services.
 
 ## Caveats
 

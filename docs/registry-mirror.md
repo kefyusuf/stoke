@@ -2,9 +2,11 @@
 
 Türkçe: [registry-mirror.tr.md](registry-mirror.tr.md)
 
-Base images (`alpine`, `node`, `python`, …) get re-downloaded by every developer and
-every CI runner. A pull-through mirror keeps one local copy: first pull fetches from
-Docker Hub and caches it, everyone else pulls from the mirror.
+Base images (`alpine`, `node`, `python`, …) otherwise get re-downloaded from scratch. A
+pull-through mirror keeps a local copy so the first pull fetches from Docker Hub and
+caches it for subsequent pulls. Because the bundled compose file binds `127.0.0.1:5001`,
+it serves **this host only**; team-wide sharing across laptops or CI runners requires
+deploying a mirror or Harbor proxy cache on a TLS-enabled LAN/cloud host.
 
 Setup used in this kit: the official `registry:3` image in proxy mode.
 Reference: [Docker — mirror the Docker Hub library](https://docs.docker.com/docker-hub/image-library/mirror/).
@@ -68,7 +70,7 @@ From the [official docs](https://docs.docker.com/docker-hub/image-library/mirror
    before it exists in the mirror.
 
 If you need multi-upstream, push-through, or team-wide deployment, graduate to
-[Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)
+[Harbor proxy cache](https://goharbor.io/docs/main/administration/configure-proxy-cache/)
 or [rpardini/docker-registry-proxy](https://github.com/rpardini/docker-registry-proxy) —
 out of scope for this kit's local-first design.
 
@@ -76,9 +78,9 @@ out of scope for this kit's local-first design.
 
 ```bash
 docker compose -f cache-stack/docker-compose.mirror.yml up -d
-docker pull alpine:3.20                 # first pull: fetched via mirror, cached
+docker pull alpine:3.24                 # first pull: fetched via mirror, cached
 docker compose -f cache-stack/docker-compose.mirror.yml down
 docker compose -f cache-stack/docker-compose.mirror.yml up -d
-docker rmi alpine:3.20
-time docker pull alpine:3.20            # second pull: served from local disk
+docker rmi alpine:3.24
+time docker pull alpine:3.24            # second pull: served from local disk
 ```

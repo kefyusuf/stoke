@@ -1,8 +1,18 @@
 # Build cache rehberi
 
+English: [cache-guide.md](cache-guide.md)
+
 Paylaşımlı cache nasıl çalışır ve projen için doğru nasıl kurulur.
 
 Referans: [Docker — cache storage backends](https://docs.docker.com/build/cache/backends).
+
+## Ön koşul: Buildx builder sürücüsü
+
+Registry cache dışa aktarımı (`--cache-to type=registry,mode=max`), Docker Engine'in varsayılan `docker` sürücüsünde başarısız olur. `./build.sh` çalıştırmadan önce host ağlı bir `docker-container` builder oluştur (BuildKit'in `127.0.0.1:5000`'a erişebilmesi için gereklidir) veya `/etc/docker/daemon.json` içinde `"features": { "containerd-snapshotter": true }` ayarla:
+
+```bash
+docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap
+```
 
 ## Zihinsel model
 
@@ -15,13 +25,14 @@ yolla sağlar:
 2. **Paylaşımlı registry ref'i** — `cache-from`/`cache-to type=registry`, cache
    manifestlerini bir Docker registry'ye yazar/okur. Registry'ye ulaşabilen her makine —
    senin WSL2 makinen, bir CI runner'ı, bir ekip arkadaşı — aynı cache'i ısıtır veya
-   yeniden kullanır.
+   yeniden kullanır. (`127.0.0.1:5000` yalnızca bu makinede yerel test içindir; CI için
+   GHCR/GitLab/Harbor kullan.)
 
 `templates/build.sh` bunu tek komutta sarar:
 
 ```bash
-CACHE_REF=127.0.0.1:5000/myapp:buildcache ./build.sh            # yerel registry
-CACHE_REF=ghcr.io/org/myapp:buildcache PUSH=1 ./build.sh        # CI ile paylaşımlı
+CACHE_REF=127.0.0.1:5000/myapp:buildcache ./build.sh                                   # yerel registry
+CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 ./build.sh # CI ile paylaşımlı
 ```
 
 Eşdeğer ham komut:
@@ -52,7 +63,7 @@ bağımlılıkları yeniden indirir ve kurar. Çözüm lockfile-önce sıralamas
 
 ```dockerfile
 COPY package.json pnpm-lock.yaml ./     # cache anahtarı = sadece manifest'ler
-RUN --mount=type=cache,target=/root/.local-share-pnpm \
+RUN --mount=type=cache,target=/pnpm/store \
     pnpm install --frozen-lockfile
 COPY . .                                # kaynak değişikliği yalnızca buradan geçersizleştirir
 RUN pnpm build
@@ -104,10 +115,11 @@ Kit'in politikası — **paylaşılan ref başına tek güvenilir yazar**:
 
 | Bağlam | Okuma (`cache-from`) | Yazma (`cache-to`) |
 |---|---|---|
-| Yerel geliştirme (`build.sh` / `build.ps1`) | evet | evet — sizin makineniz, sizin registry credential'ınız |
-| CI, default branch | evet | **evet — tek CI yazarı** |
+| Yerel geliştirme (`build.sh` / `build.ps1`) | evet (yerel veya paylaşımlı ref) | evet — yerel `127.0.0.1:5000` ref'ine (dizüstü bilgisayarlardan uzak CI tag'ini ezmekten kaçının) |
+| CI, default branch | evet | **evet — ekiplerde paylaşılan ref'in tek yazarı** |
 | CI, pull request / merge request | evet | **hayır** (registry backend) |
 
+- **Yazar çakışması ve çoklu mimari (`amd64` / `arm64`):** Hem geliştirici bilgisayarlarının hem de CI `main` dalının aynı değiştirilebilir `:buildcache` tag'ine yazması son-yazan-kazanır çalkantısı yaratır; iki farklı mimarinin tek tag'e yazması ise diğer mimarinin katmanlarını ezer. Yerel `build.sh` yazmalarını yerel `127.0.0.1:5000` üzerinde tutun (isteğe bağlı olarak salt-okunur CI ref'ini `--cache-from` olarak ekleyin), uzak `:buildcache` ref'inin tek yazarı olarak CI ana dalını bırakın ve çoklu mimari imajlarda tag'leri mimariye göre ayırın (`:buildcache-amd64`, `:buildcache-arm64`).
 - `ci/github-actions.yml` ve `ci/gitlab-ci.yml` bunu birebir uygular: PR/MR job'ı
   yalnız import eder; `:buildcache`'i default-branch job'ı tazeler. Bozuk ya da
   kötü niyetli bir PR paylaşılan cache'i asla zehirleyemez.

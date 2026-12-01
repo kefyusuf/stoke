@@ -1,5 +1,7 @@
 # Kanıtlar
 
+English: [evidence.md](evidence.md)
+
 Bu kitin yaptığı her performans/lisans iddiası, kaynaklarıyla birlikte. Rakamlar üçüncü
 taraf ölçümleridir — makineye ve iş yüküne göre değişir. En kritik iki iddiayı (cache'li
 build hızlanması ve registry cache döngüsü) `setup/verify.sh` **kendi donanımında**
@@ -9,8 +11,12 @@ yeniden üretir.
 
 ### 1. Docker Desktop boşta bile ağır; WSL2 içinde Engine çok daha hafif
 
-- Docker Desktop (WSL2 backend) boşta ~**2–3 GB RAM** tüketir; `VMMEM` süreci başlangıç
-  sonrası ~2 GB tutar ve bırakmaz. Kaynaklar: [Docker forums — idle memory](https://forums.docker.com/t/docker-desktop-idle-memory-usage/138540),
+- Docker Desktop (WSL2 backend) eski varsayılanlarda veya aktif oturumlarda boşta ~**2–3 GB RAM**
+  tüketebilir; `VMMEM` süreci geri alınmazsa ~2 GB tutar. Modern Docker Desktop sürümleri,
+  boşta kalma süresi sonrası VM'i duraklatıp boşta RAM'i azaltmak için **Resource Saver**
+  modunu eklemiştir ([Docker docs — Resource Saver](https://docs.docker.com/desktop/settings-and-maintenance/settings/#resource-saver));
+  ancak Desktop aktifken hâlâ GUI/VM yönetim süreçleri çalıştırır ve ticari lisans
+  eşiklerine tabidir. Kaynaklar: [Docker forums — idle memory](https://forums.docker.com/t/docker-desktop-idle-memory-usage/138540),
   [docker/for-win#12944](https://github.com/docker/for-win/issues/12944)
 - Docker Desktop'tan WSL2 içinde manuel Docker Engine kurulumuna geçmek kaynak kullanımını
   **yaklaşık yarıya indirdi** ve boşta arka plan CPU uyanmalarını kesti. Kaynak:
@@ -50,8 +56,9 @@ yeniden üretir.
 - Resmi registry `proxy.remoteurl` ile pull-through cache olarak çalışır; istemciler
   `registry-mirrors` ile bağlanır. Kaynak: [Docker docs — mirror the Docker Hub library](https://docs.docker.com/docker-hub/image-library/mirror/)
 - Sınırlar: **read-only**, **tek upstream**, etkin olarak Docker Hub tipi registry'ler;
-  yalnızca üzerinden çekilenleri cache'ler. Çoklu upstream için
-  [Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)
+  yalnızca üzerinden çekilenleri cache'ler ve paketteki `127.0.0.1:5001` compose
+  dosyası yalnızca bu hosta hizmet verir. Çoklu upstream veya ekip-geneli paylaşım için
+  [Harbor proxy cache](https://goharbor.io/docs/main/administration/configure-proxy-cache/)
   veya [docker-registry-proxy](https://github.com/rpardini/docker-registry-proxy) gerekir.
 
 ### 6. Lisans: Docker Engine, Docker Desktop'ın kişi-başı maliyet baskısını kaldırır
@@ -61,6 +68,9 @@ yeniden üretir.
   [Docker — Desktop license agreement](https://docs.docker.com/subscription-billing/desktop-license/),
   [Docker pricing](https://www.docker.com/pricing/)
 - Docker Engine kendisi Apache-2.0 ve kısıtsız; bu kit asla Docker Desktop kurmaz.
+- **Windows CLI uyarısı:** Opsiyonel `setup/windows-context.ps1` köprüsünü kullanırken,
+  Docker Desktop lisans eşiğine takılan kuruluşlar Docker Desktop ile gelen ikiliyi
+  yeniden kullanmak yerine açık kaynaklı tek başına `docker.exe` CLI ikilisini kurmalıdır.
 
 ### 7. containerd + nerdctl daha hafif opsiyonel yol
 
@@ -68,7 +78,7 @@ yeniden üretir.
   üzerine Docker-uyumlu CLI. Kaynaklar: [nerdctl rehberi](https://jacar.es/en/nerdctl-a-lightweight-docker-alternative-over-containerd),
   [alternatiflere genel bakış](https://www.qovery.com/blog/4-best-docker-desktop-alternatives)
 - Docker CLI/buildx uyumluluğu daha geniş olduğu için bu kitte opsiyonel varyant olarak
-  tutuluyor: [docs/nerdctl-variant.md](nerdctl-variant.md)
+  tutuluyor: [docs/nerdctl-variant.tr.md](nerdctl-variant.tr.md)
 
 ### 8. Bağımlılık cache'i: `node_modules`'ü değil, store'u cache'le
 
@@ -86,7 +96,7 @@ rakamlar; `setup/verify.sh`'i kendi makinenizde koşup karşılaştırın.
 
 | Ne | Sonuç |
 |---|---|
-| `verify.sh` katman-cache hızlanması | **7x** — warm build 1.3 sn vs cold build (base pull dahil) |
+| `verify.sh` katman-cache hızlanması | **7x** (warm build ~1.3 sn vs **base imaj pull dahil** cold build; salt katman delta'sı değil) |
 | `verify.sh` registry round trip | Builder B (taze, boş store) `--cache-from` ile **CACHED** — iki kez test edildi: Docker Desktop 29.9.2 altında ve distro içi Engine 29.9.3 altında |
 | Stack şablonları | **node-ts, rust, go: 6 target'ın tamamı (prod+dev) build edildi; 3 prod konteyneri WSL motorunda HTTP 200 yanıtladı** |
 | Gerçek geçiş | Docker Desktop → WSL2-içi Engine canlı yapıldı; örtüşme döneminde iki motor paralel çalıştı |
@@ -103,8 +113,11 @@ rakamlar; `setup/verify.sh`'i kendi makinenizde koşup karşılaştırın.
    `cache-from` üzerinden yeniden build eder — makineler-arası (yerel ⇄ CI) cache
    yeniden kullanımının makinenizde çalıştığını kanıtlar.
 
-RAM iddiası için: Task Manager'daki `VMMEM` değerini, Docker Desktop'ı kaldırıp bu kitin
-kurulumuna geçmeden önce/sonra karşılaştır — ve yine de `.wslconfig` ile sınır koy.
+RAM iddiası için kendi makinenizde önce/sonra temel ölçüm alın: Docker Desktop ile ve
+stoke'un WSL2 Engine + `.wslconfig` (`memory=` sınırı ve `autoMemoryReclaim=gradual`)
+kurulumuyla Windows Task Manager (`Get-Process vmmem*`) üzerindeki `VmmemWSL` /
+`VMMEM` boşta RAM değerini ve `wsl --status` çıktısını karşılaştırın; çünkü boşta
+tüketim Resource Saver zaman aşımına, host RAM boyutuna ve distro servislerine göre değişir.
 
 ## Uyarılar
 

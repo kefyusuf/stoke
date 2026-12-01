@@ -65,6 +65,9 @@ The first *changed* instruction invalidates everything after it. The classic off
 The export pushes cache *manifests* to the ref's registry — `docker login` to that
 registry first (CI job included).
 
+**`Cache export is not supported for the docker driver` or `127.0.0.1:5000: connection refused` in Buildx.**
+Docker Engine's default `docker` driver does not support `--cache-to type=registry,mode=max`, and a plain `docker-container` builder cannot reach host loopback (`127.0.0.1:5000`). Create a host-networked `docker-container` builder once (`docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap`) or enable `"features": { "containerd-snapshotter": true }` in `/etc/docker/daemon.json` ([setup-wsl2.md](setup-wsl2.md#6-buildx-builder-for-registry-cache)).
+
 **Can I use `--cache-to type=registry` with `--load` (no push)?**
 Yes — the cache export is independent of the image export. `templates/build.sh` does
 exactly that when `PUSH=0`.
@@ -76,7 +79,7 @@ Docker Hub, and only serves tags someone already pulled through it
 
 **Need a mirror for multiple upstreams (ghcr.io, quay.io, …)?**
 The stock pull-through cache proxies exactly one registry. For multi-upstream or
-team-wide caching, graduate to [Harbor proxy cache](https://goharbor.io/docs/2.1.0/administration/configure-proxy-cache/)
+team-wide caching, graduate to [Harbor proxy cache](https://goharbor.io/docs/main/administration/configure-proxy-cache/)
 or [docker-registry-proxy](https://github.com/rpardini/docker-registry-proxy) —
 see the "Limits" section in [registry-mirror.md](registry-mirror.md).
 

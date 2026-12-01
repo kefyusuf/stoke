@@ -8,18 +8,19 @@ crate that already has `Cargo.toml`/`Cargo.lock`).
 
 | File | Role |
 |---|---|
-| `Dockerfile` | `base → deps (dummy crate) → dev/build → prod` — registry/git/target as cache mounts, musl static binary, non-root prod on alpine |
+| `Dockerfile` | `base → deps (dummy crate) → dev/build → prod` — compiled deps stay in the image layer (`mode=max` exports them), `cargo-registry`/`cargo-git` use `sharing=locked` cache mounts, `cargo build --release --locked`, musl static binary, `USER 65534:65534` on `alpine:3.24` with `/healthz` |
 | `docker-compose.yml` | `dev` with bind mount + persisted target/registry volumes; `prod` under a profile |
-| `.dockerignore` | Keeps `target/` out of the context |
-| `Cargo.toml`, `src/main.rs` | Minimal runnable sample (tiny_http) — replace with your real crate |
+| `.dockerignore` | Keeps `target/`, `.git`, and secrets out of the context |
+| `Cargo.toml`, `Cargo.lock`, `src/main.rs` | Minimal runnable demo using `tiny_http` + `ctrlc` graceful shutdown (`[profile.release] strip = true`) — demo-only HTTP server; swap `tiny_http` for `axum`/`hyper`/`actix-web` in production |
 
 ## Why the dummy crate matters
 
-The `deps` stage compiles your **dependency graph** against a `fn main() {}`
-stub. Artifacts land in the shared `cargo-target` cache mount, so the real
-build stage reuses them and source edits recompile only *your* code. In CI,
-`mode=max` registry cache carries the same layers between machines — Rust's
-biggest build-time win is exactly here.
+The `deps` stage compiles your **dependency graph** into the image layer against a
+`fn main() {}` stub (using `sharing=locked` mounts only for `cargo-registry` and
+`cargo-git`). Because compiled target artifacts stay in the `deps` image layer rather
+than a cache mount, the real `build` stage reuses them locally and `--cache-to
+type=registry,mode=max` exports those layers between machines — Rust's biggest
+build-time win is exactly here.
 
 ## Local use (inside WSL, repo on ext4)
 

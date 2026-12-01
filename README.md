@@ -65,16 +65,18 @@ flowchart LR
         SRC["~/work — project sources"]
         DE["Docker Engine + BuildKit"]
     end
-    REG[("Shared registry<br/>cache:buildcache<br/>mode=max")]
+    LREG[("Local cache registry<br/>(127.0.0.1:5000 — this host only)")]
+    SREG[("Shared CI registry<br/>(GHCR / GitLab — HTTPS)")]
     CI["CI runners<br/>(GH Actions / GitLab)"]
-    MIR["Pull-through mirror<br/>(127.0.0.1:5001)"]
-    DE <-->|"cache-from / cache-to"| REG
-    CI <-->|"cache-from / cache-to"| REG
+    MIR["Pull-through mirror<br/>(127.0.0.1:5001 — this host only)"]
+    DE <-->|"local testing"| LREG
+    DE <-->|"cache-from / pull"| SREG
+    CI <-->|"cache-from / cache-to"| SREG
     DE -->|"base images"| MIR --> HUB["Docker Hub"]
     SRC --- DE
 ```
 
-Local build → pushes cache to the shared ref. CI pulls that ref as its warm cache — and pushes its own updates back. The mirror keeps base images to one download for the whole team.
+For local smoke tests, `./build.sh` defaults to `127.0.0.1:5000/<app>:buildcache` (loopback only on this machine — CI runners cannot reach `127.0.0.1`). For **local ⇄ CI** sharing, point `CACHE_REF` at a CI-reachable HTTPS registry (GHCR, GitLab Registry, Harbor, etc.) and let your CI default branch be the primary writer of the shared `:buildcache` tag (see [docs/cache-guide.md](docs/cache-guide.md)). Likewise, the bundled registry mirror (`127.0.0.1:5001`) caches Docker Hub base images for **this host only**; team-wide sharing requires a TLS-enabled LAN host or Harbor proxy cache ([docs/registry-mirror.md](docs/registry-mirror.md)).
 
 ## Quickstart
 
@@ -82,22 +84,24 @@ Prerequisites: Windows 10 21H2+ or Windows 11, admin PowerShell, ~10 GB disk.
 
 1. **Windows side** (admin PowerShell, from the repo root):
    ```powershell
-   ./setup/setup-wsl.ps1            # installs WSL2 + Ubuntu, writes .wslconfig, restarts WSL
+   ./setup/setup-wsl.ps1            # installs WSL2 + Ubuntu-22.04 (or -Distro Ubuntu-24.04), writes .wslconfig, restarts WSL
    ```
    If script execution is blocked by policy:
    `powershell -ExecutionPolicy Bypass -File setup\setup-wsl.ps1`.
 2. **Inside WSL** (open a terminal in your distro):
    ```bash
    mkdir -p ~/work && cd ~/work                        # ext4, NOT /mnt/c
-   git clone <this-repo> && cd stoke
+   git clone https://github.com/kefyusuf/stoke.git && cd stoke
    ./setup/setup-engine.sh                             # docker-ce + buildx + compose plugin
    # shows its plan and asks [y/N] first (--dry-run previews, --yes skips the prompt);
    # log out and back in (or run `newgrp docker`) so the docker group applies
    ```
-3. **Optional shared cache registry** (local, HTTP-free setup — 127.0.0.0/8 is insecure-by-default):
+3. **Optional local cache registry + Buildx builder** (HTTP-free loopback setup — `127.0.0.0/8` is insecure-by-default):
    ```bash
    docker compose -f cache-stack/docker-compose.registry.yml up -d
+   docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap
    ```
+   Why the builder? Docker Engine's default `docker` driver rejects `--cache-to type=registry,mode=max` unless you create a `docker-container` builder (with `--driver-opt network=host` so it can reach `127.0.0.1:5000`), or enable `"features": { "containerd-snapshotter": true }` in `/etc/docker/daemon.json` ([docs/setup-wsl2.md](docs/setup-wsl2.md#6-buildx-builder-for-registry-cache)).
 4. **Build with cache**: scaffold a project in one command (copies the stack template,
    build wrappers and a project-scoped `.env`):
    ```bash
@@ -125,7 +129,7 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 |---|---|
 | `./setup/doctor.sh` | One-pass read-only health report: daemon, buildx, context, systemd, Desktop CLI shadowing, cache stack, mirror registration, disk |
 | `./setup/init-project.sh <stack> <name>` | Scaffold a project: stack template + cache wrappers + project-scoped `.env` (`rust \| go \| node-ts`) |
-| `./setup/windows-context.ps1` | Bridge the engine to Windows tools (PowerShell CLI, VS Code Docker panel); `-Undo` reverses |
+| `./setup/windows-context.ps1` | Opt-in loopback bridge (`127.0.0.1:2375`) for Windows tools (PowerShell CLI, VS Code Docker panel); **unauthenticated & root-equivalent** to any host/WSL process — prefer in-WSL Docker or IDE WSL Remote if unneeded (`-Undo` reverses) |
 | `./setup/verify.sh` | Benchmark: cold vs cached build + registry cache round trip |
 | `./setup/protect-distro.sh check` | Who owns the CLI/socket when Docker Desktop coexists |
 | `./setup/teardown.sh --dry-run` | Preview the full uninstall; run without the flag to apply |
@@ -140,24 +144,27 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 |---|---|
 | `setup/setup-wsl.ps1` | Windows-side bootstrap: WSL2, distro, `.wslconfig` |
 | `setup/.wslconfig.template` | Annotated memory/CPU/swap limits |
+| `setup/lib/common.sh` | Shared bash helpers: colors, non-TTY handling, mutation policy (`--dry-run` / `--yes`), WSL2 guard |
 | `setup/setup-engine.sh` | WSL-side Docker Engine + buildx + compose install (reuses an existing engine; snapshots ownership) |
 | `setup/setup-nerdctl.sh` | Optional lighter variant: containerd + nerdctl |
+| `setup/protect-distro.sh` | Guard against Docker Desktop CLI/socket shadowing (`check` and `fix`) |
 | `setup/verify.sh` | Smoke test + cache benchmark (first vs second build) |
 | `setup/doctor.sh` | Daily read-only health report (FAIL/WARN/INFO lines) |
 | `setup/init-project.sh` | Project scaffolder: stack template + wrappers + project-scoped `.env` |
-| `setup/windows-context.ps1` | Windows-side docker access to the kit engine (loopback TCP + context, `-Undo` included) |
+| `setup/windows-context.ps1` | Opt-in Windows-side access via unauthenticated loopback TCP (`127.0.0.1:2375`, root-equivalent for local processes; `-Undo` reverses) |
 | `setup/teardown.sh` | Reverses kit mutations in safe order; keeps pre-existing resources via the ownership record (data/config deletes strictly opt-in) |
 | `cache-stack/` | Local cache registry + pull-through mirror (compose) |
 | `templates/` | Generic multi-stage Dockerfile + cache-aware build wrappers |
 | `templates/node-ts/` | Runnable Node/TS sample: prod + dev targets, pnpm store cache mounts, compose dev server |
-| `templates/rust/` | Runnable Rust sample: dummy-crate deps stage, cargo cache mounts, musl static binary |
-| `templates/go/` | Runnable Go sample: GOMODCACHE/GOCACHE mounts, `scratch` prod image |
+| `templates/rust/` | Runnable Rust sample: dummy-crate deps stage (image layer), cargo registry/git cache mounts, musl static binary |
+| `templates/go/` | Runnable Go sample: deps-layer module cache + GOCACHE mount, `scratch` prod image |
 | `ci/` | GitHub Actions (registry & gha cache) and GitLab CI templates |
 | `tests/` | Zero-dependency unit suite for the scripts' guard/dry-run/consent/ownership/teardown/cache-policy contracts (runs in CI) |
-| `docs/` | Evidence, deep-dive guides, FAQ |
+| `docs/` | Evidence, CLI/env reference, deep-dive guides, FAQ |
 
 ## Documentation
 
+- [docs/reference.md](docs/reference.md) — consolidated CLI flags, exit codes, and `KIT_*` / wrapper environment variables ([TR](docs/reference.tr.md))
 - [docs/evidence.md](docs/evidence.md) — every claim with sources ([TR](docs/evidence.tr.md))
 - [docs/setup-wsl2.md](docs/setup-wsl2.md) — manual WSL2 + Engine walkthrough ([TR](docs/setup-wsl2.tr.md))
 - [docs/cache-guide.md](docs/cache-guide.md) — BuildKit cache backends, `mode=max`, cache mounts ([TR](docs/cache-guide.tr.md))

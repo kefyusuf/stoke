@@ -1,11 +1,14 @@
 # Releasing stoke
 
-The release pipeline is automated: pushing a `v*` tag builds the source
-tarball, writes sha256 checksums, creates the GitHub Release with those
-assets, and attaches **build-provenance attestations** (in-toto, signed by
-GitHub's Sigstore-backed OIDC identity - no personal key to manage, no
-secrets in CI). The `.intoto.jsonl` bundle is uploaded as a release asset
-too, which is what OpenSSF Scorecard's Signed-Releases check recognizes.
+Türkçe: [releasing.tr.md](releasing.tr.md)
+
+The release pipeline is automated: pushing a `v*` tag on `main` runs a pre-release
+`verify` gate (`main` ancestry, shell script exec bits, `bash -n`, and `tests/run-tests.sh`),
+builds a deterministic `git archive` source tarball, writes sha256 checksums, generates
+**build-provenance attestations** (in-toto, signed by GitHub's Sigstore-backed OIDC
+identity — no personal key to manage, no secrets in CI), uploads all assets (including the
+`.intoto.jsonl` bundle that OpenSSF Scorecard's `Signed-Releases` check recognizes) to a
+`--draft` GitHub Release, and atomically publishes it once all checks and uploads succeed.
 
 ## The ritual (maintainer, ~10 minutes)
 

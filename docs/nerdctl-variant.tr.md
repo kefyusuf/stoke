@@ -1,5 +1,7 @@
 # Opsiyonel varyant: containerd + nerdctl
 
+English: [nerdctl-variant.md](nerdctl-variant.md)
+
 Kitin varsayılanı Docker Engine'dir çünkü CLI/buildx uyumluluğu en geniştir. Bir adım
 daha hafif gitmek ve doğrudan **containerd**'nin (Docker'ın kendisinin de kullandığı,
 dockershim kaldırılmasından beri Kubernetes'in varsayılan runtime'ı) üzerine oturmak
@@ -11,8 +13,7 @@ istiyorsanız `setup/setup-nerdctl.sh` şunları kurar:
 - **CNI plugins** — konteyner ağları
 
 Referanslar: [nerdctl rehberi](https://jacar.es/en/nerdctl-a-lightweight-docker-alternative-over-containerd),
-[containerd/nerdctl GitHub](https://github.com/containerd/nerdctl). English:
-[nerdctl-variant.md](nerdctl-variant.md).
+[containerd/nerdctl GitHub](https://github.com/containerd/nerdctl).
 
 ## Docker Engine'e karşı trade-off'lar
 
@@ -34,7 +35,7 @@ IDE konteyner entegrasyonları, compose-ağır iş akışları veya `docker` bek
 ```bash
 nerdctl run --rm hello-world
 nerdctl build -t myapp .
-nerdctl compose -f docker-compose.yaml up -d
+nerdctl compose -f docker-compose.yml up -d
 buildctl --addr unix:///run/buildkit/buildkitd.sock build --help
 ```
 

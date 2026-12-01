@@ -1,5 +1,7 @@
 # Manuel WSL2 + Docker Engine kurulumu
 
+English: [setup-wsl2.md](setup-wsl2.md)
+
 `setup/setup-wsl.ps1` ve `setup/setup-engine.sh`'in otomatik yaptığı işin adım adım
 anlatımı. Elle yapmak veya scriptleri debug etmek isteyenler için.
 
@@ -11,7 +13,7 @@ anlatımı. Elle yapmak veya scriptleri debug etmek isteyenler için.
 Yönetici PowerShell:
 
 ```powershell
-wsl --install                 # WSL2 + varsayılan Ubuntu distro, yeniden başlatma gerekir
+wsl --install -d Ubuntu-22.04  # WSL2 + Ubuntu-22.04 (setup-wsl.ps1 varsayılanı; veya Ubuntu-24.04), yeniden başlatma gerekir
 wsl --set-default-version 2
 ```
 
@@ -92,7 +94,23 @@ sudo usermod -aG docker "$USER"   # sonrasında çık-gir yap veya `newgrp docke
 anahtarı ve apt kaynağı distro başına ayrıdır). Resmî kaynak:
 [Docker — Ubuntu'ya kurulum](https://docs.docker.com/engine/install/ubuntu/).
 
-## 6. Sağlık kontrolü
+## 6. Registry cache için Buildx builder
+
+Docker Engine'in varsayılan `docker` buildx sürücüsü `--cache-to type=registry,mode=max` bayrağını reddeder (`ERROR: Cache export is not supported for the docker driver`). Ayrıca `--driver-opt network=host` olmadan açılan düz bir `docker-container` builder'ı yalıtılmış bir ağda çalıştığı için `127.0.0.1:5000`'a erişemez. Bir kez host ağlı `docker-container` builder'ı oluştur ve etkinleştir:
+
+```bash
+docker buildx create --name kit --driver docker-container --driver-opt network=host --use --bootstrap
+```
+
+**Alternatif:** `/etc/docker/daemon.json` içinde containerd snapshotter'ı açıp `docker` servisini yeniden başlatarak (`sudo systemctl restart docker`) varsayılan `docker` sürücüsünün çok aşamalı registry cache export etmesini sağlayabilirsin:
+
+```json
+{
+  "features": { "containerd-snapshotter": true }
+}
+```
+
+## 7. Sağlık kontrolü
 
 ```bash
 docker version          # client + server, sudo'suz
