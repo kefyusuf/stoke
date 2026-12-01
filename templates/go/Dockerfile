@@ -19,7 +19,7 @@ ENV CGO_ENABLED=0
 # --- deps: module download INTO THE LAYER (the shared cache key) -----------------
 FROM base AS deps
 COPY go.mod go.sum* ./
-RUN go mod download
+RUN go mod download && go mod verify
 
 # --- dev: bind-mount source (compose), go run -------------------------------------
 FROM deps AS dev
@@ -32,9 +32,11 @@ CMD ["go", "run", "."]
 
 # --- build: static binary -----------------------------------------------------------
 FROM deps AS build
+ARG TARGETOS
+ARG TARGETARCH
 COPY . .
 RUN --mount=type=cache,id=gobuild,target=/root/.cache/go-build \
-    go build -trimpath -ldflags="-s -w" -o /out/app .
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/app .
 
 # --- prod: scratch + static binary, non-root ----------------------------------------
 # NOTE: no HEALTHCHECK is possible in `scratch` — there is no shell, wget or

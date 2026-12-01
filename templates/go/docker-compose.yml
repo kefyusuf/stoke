@@ -12,6 +12,7 @@ services:
     build:
       context: .
       target: dev
+    init: true
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
@@ -20,13 +21,37 @@ services:
       - go-build:/root/.cache/go-build
     environment:
       - PORT=3000
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   prod:
     build:
       context: .
       target: prod
+    init: true
     ports:
       - "127.0.0.1:3001:3000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
     profiles: ["prod"]
 
 volumes:

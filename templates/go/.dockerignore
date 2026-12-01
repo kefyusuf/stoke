@@ -1,5 +1,12 @@
-# The build context should be tiny; target/ is never needed inside the image.
-target/
+# Keep the build context tiny and exclude secrets/metadata.
+bin/
+out/
 .git/
 *.log
 .env
+.env.*
+Dockerfile*
+docker-compose*.yml
+README.md
+*.key
+*.pem
