@@ -9,7 +9,8 @@
 #   --yes     / KIT_YES=1              # unattended (no prompt)
 set -euo pipefail
 
-KIT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+KIT_LIB="$SCRIPT_DIR/lib/common.sh"
 # shellcheck source=lib/common.sh
 source "$KIT_LIB"
 
@@ -60,16 +61,30 @@ esac
 
 info "Detecting distro for Docker's official apt repository"
 # ubuntu and debian have separate repo paths; a hard-coded ubuntu URL 404s on
-# Debian (apt-get update would fail) - decide from os-release.
+# Debian (apt-get update would fail) - decide from os-release via allowlist.
 OS_RELEASE_FILE="${KIT_OS_RELEASE_FILE:-/etc/os-release}"
-# shellcheck disable=SC1090
-. "$OS_RELEASE_FILE"
+ID=""
+VERSION_CODENAME=""
+while IFS='=' read -r key val; do
+  val="${val%$'\r'}"
+  case "$val" in
+    \"*\") val="${val#\"}" ; val="${val%\"}" ;;
+    \'*\') val="${val#\'}" ; val="${val%\'}" ;;
+  esac
+  case "$key" in
+    ID)               ID="$val" ;;
+    VERSION_CODENAME) VERSION_CODENAME="$val" ;;
+  esac
+done < "$OS_RELEASE_FILE"
 case "${ID:-}" in
   ubuntu) DOCKER_REPO_PATH="linux/ubuntu" ;;
   debian) DOCKER_REPO_PATH="linux/debian" ;;
   *) warn "Unsupported distro: ${ID:-unknown}. This script supports Ubuntu and Debian."; exit 1 ;;
 esac
-[ -n "${VERSION_CODENAME:-}" ] || { warn "VERSION_CODENAME missing in $OS_RELEASE_FILE - cannot pick the apt repo."; exit 1; }
+if [[ -z "${VERSION_CODENAME:-}" || ! "$VERSION_CODENAME" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+  warn "Invalid or missing VERSION_CODENAME in $OS_RELEASE_FILE - cannot pick the apt repo."
+  exit 1
+fi
 
 TARGET_USER="${SUDO_USER:-${USER:-}}"
 if [[ -z "$TARGET_USER" ]]; then
@@ -83,9 +98,15 @@ STATE_DIR="${KIT_STATE_DIR:-/var/lib/stoke}"
 OWNERSHIP="$STATE_DIR/ownership.env"
 APT_LIST="${KIT_APT_LIST:-/etc/apt/sources.list.d/docker.list}"
 APT_KEYRING="${KIT_APT_KEYRING:-/etc/apt/keyrings/docker.asc}"
+WSL_CONF="${KIT_WSL_CONF:-/etc/wsl.conf}"
+DOCKER_GPG_FPR="${KIT_DOCKER_GPG_FPR:-9DC858229FC7DD38854AE2D88D81803C0EBFCD88}"
 
 kit_pkg_installed() {
   [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *"install ok installed"* ]]
+}
+
+kit_wslconf_has_systemd() {
+  grep -qsE '^[[:space:]]*systemd[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' "$WSL_CONF" 2>/dev/null
 }
 
 DOCKER_CE_PRESENT=0; kit_pkg_installed docker-ce && DOCKER_CE_PRESENT=1
@@ -98,27 +119,72 @@ LEGACY_PRESENT=""
 for pkg in docker.io docker-doc docker-compose podman-docker containerd runc; do
   kit_pkg_installed "$pkg" && LEGACY_PRESENT="${LEGACY_PRESENT:+$LEGACY_PRESENT }$pkg"
 done
-WSLCONF_SYSTEMD=0; grep -qs 'systemd=true' /etc/wsl.conf 2>/dev/null && WSLCONF_SYSTEMD=1
+WSLCONF_SYSTEMD=0; kit_wslconf_has_systemd && WSLCONF_SYSTEMD=1
 
 # --- plan + consent ---------------------------------------------------------------
 if [[ "$DOCKER_CE_PRESENT" == 1 ]]; then
   kit_consent "setup-engine plan (distro: $ID/$VERSION_CODENAME):
   - existing Docker Engine detected - REUSING it (no package changes)
   - ownership: record pre-install state in $OWNERSHIP (if no record yet)
-  - systemd: enable docker.service (writes systemd=true into /etc/wsl.conf only if needed)
+  - systemd: enable docker.service (writes systemd=true into $WSL_CONF only if needed)
   - group: ensure 'docker' group and '$TARGET_USER' membership"
 else
   kit_consent "setup-engine plan (distro: $ID/$VERSION_CODENAME):
-  - ownership: record pre-install state in $OWNERSHIP
-  - apt: add Docker's official repo ($APT_KEYRING, $APT_LIST)
+  - apt: add Docker's official repo ($APT_KEYRING, $APT_LIST) with GPG fingerprint check
   - apt: remove conflicting legacy packages (docker.io, docker-doc, docker-compose, podman-docker, containerd, runc)
   - apt: install docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin
-  - systemd: enable docker.service (writes systemd=true into /etc/wsl.conf only if needed)
+  - ownership: atomically record pre-install state in $OWNERSHIP
+  - systemd: enable docker.service (writes systemd=true into $WSL_CONF only if needed)
   - group: create 'docker' and add '$TARGET_USER' to it"
 fi
 
-# The ownership record is the first mutation; a re-run never overwrites the
-# original snapshot (it describes the state before the FIRST kit install).
+if [[ "$DOCKER_CE_PRESENT" == 1 ]]; then
+  info "Existing Docker Engine detected - reusing it (no package changes)"
+else
+  info "Installing prerequisites"
+  kit_run sudo apt-get update
+  kit_run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg
+
+  info "Adding Docker's official apt repository ($ID / $VERSION_CODENAME)"
+  if kit_is_dry_run; then
+    stage_dir="/tmp/kit-engine-dry-run"
+  else
+    stage_dir="$(mktemp -d)"
+    trap 'rm -rf "$stage_dir"' EXIT
+  fi
+  stage_key="$stage_dir/docker.asc"
+  kit_run curl -fsSL "https://download.docker.com/$DOCKER_REPO_PATH/gpg" -o "$stage_key"
+  if ! kit_is_dry_run; then
+    got_fpr="$(gpg --batch --show-keys --with-colons "$stage_key" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }' | tr '[:lower:]' '[:upper:]')"
+    want_fpr="$(printf '%s' "$DOCKER_GPG_FPR" | tr '[:lower:]' '[:upper:]')"
+    if [[ "$got_fpr" != "$want_fpr" ]]; then
+      warn "Docker GPG key fingerprint mismatch: expected $want_fpr, got ${got_fpr:-none} - aborting."
+      exit 1
+    fi
+  fi
+  kit_run sudo install -m 0755 -d "$(dirname "$APT_KEYRING")"
+  kit_run sudo install -m 0644 "$stage_key" "${APT_KEYRING}.tmp"
+  kit_run sudo mv -f "${APT_KEYRING}.tmp" "$APT_KEYRING"
+  sources_line="deb [arch=$(dpkg --print-architecture) signed-by=$APT_KEYRING] https://download.docker.com/$DOCKER_REPO_PATH $VERSION_CODENAME stable"
+  # Herestring (not `echo |`) on purpose: in dry-run the consumer side of
+  # kit_run does not read stdin, and a pipe producer would die of SIGPIPE.
+  kit_run sudo tee "$APT_LIST" > /dev/null <<< "$sources_line"
+
+  info "Removing conflicting legacy packages (if any)"
+  for pkg in docker.io docker-doc docker-compose podman-docker containerd runc; do
+    kit_run sudo env DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg" 2>/dev/null || true
+  done
+
+  info "Refreshing apt lists (docker repo just added)"
+  kit_run sudo apt-get update
+
+  info "Installing Docker Engine + buildx + compose plugin"
+  kit_run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io \
+    docker-buildx-plugin docker-compose-plugin
+fi
+
+# Record the pre-install snapshot only after package installation succeeds,
+# using temp-file + rename so mid-run failures never leave a stale/partial file.
 if [[ -f "$OWNERSHIP" ]]; then
   info "Ownership record exists ($OWNERSHIP) - keeping the original snapshot"
 else
@@ -128,51 +194,47 @@ GROUP_PRESENT=$GROUP_PRESENT
 USER_IN_GROUP=$USER_IN_GROUP
 APT_REPO_PRESENT=$APT_REPO_PRESENT
 LEGACY_PRESENT=$LEGACY_PRESENT
-WSLCONF_SYSTEMD=$WSLCONF_SYSTEMD"
+WSLCONF_SYSTEMD=$WSLCONF_SYSTEMD
+TARGET_USER=$TARGET_USER"
   kit_run sudo install -m 0755 -d "$STATE_DIR"
-  kit_run sudo tee "$OWNERSHIP" > /dev/null <<< "$manifest"
-fi
-
-if [[ "$DOCKER_CE_PRESENT" == 1 ]]; then
-  info "Existing Docker Engine detected - reusing it (no package changes)"
-else
-  info "Installing prerequisites"
-  kit_run sudo apt-get update
-  kit_run sudo apt-get install -y ca-certificates curl
-
-  info "Adding Docker's official apt repository ($ID / $VERSION_CODENAME)"
-  kit_run sudo install -m 0755 -d /etc/apt/keyrings
-  kit_run sudo curl -fsSL "https://download.docker.com/$DOCKER_REPO_PATH/gpg" -o "$APT_KEYRING"
-  kit_run sudo chmod a+r "$APT_KEYRING"
-  sources_line="deb [arch=$(dpkg --print-architecture) signed-by=$APT_KEYRING] https://download.docker.com/$DOCKER_REPO_PATH $VERSION_CODENAME stable"
-  # Herestring (not `echo |`) on purpose: in dry-run the consumer side of
-  # kit_run does not read stdin, and a pipe producer would die of SIGPIPE.
-  kit_run sudo tee "$APT_LIST" > /dev/null <<< "$sources_line"
-
-  info "Removing conflicting legacy packages (if any)"
-  for pkg in docker.io docker-doc docker-compose podman-docker containerd runc; do
-    kit_run sudo apt-get remove -y "$pkg" 2>/dev/null || true
-  done
-
-  info "Refreshing apt lists (docker repo just added)"
-  kit_run sudo apt-get update
-
-  info "Installing Docker Engine + buildx + compose plugin"
-  kit_run sudo apt-get install -y docker-ce docker-ce-cli containerd.io \
-    docker-buildx-plugin docker-compose-plugin
+  kit_run sudo tee "${OWNERSHIP}.tmp" > /dev/null <<< "$manifest"
+  kit_run sudo mv -f "${OWNERSHIP}.tmp" "$OWNERSHIP"
 fi
 
 # systemd: needed for the docker service to persist across WSL restarts.
-# Judge by the live systemd state, not by parsing /etc/wsl.conf (fragile).
-if ! systemctl is-system-running 2>/dev/null | grep -qE '^(running|degraded)$'; then
-  if ! grep -qs 'systemd=true' /etc/wsl.conf 2>/dev/null; then
-    info "Enabling systemd in /etc/wsl.conf (required for the docker service)"
-    printf '\n[boot]\nsystemd=true\n' | kit_run sudo tee -a /etc/wsl.conf > /dev/null
+# `systemctl is-system-running` exits 1 in `degraded` state too; judge by output.
+systemd_state=""
+if command -v systemctl >/dev/null 2>&1; then
+  systemd_state="$(systemctl is-system-running 2>/dev/null || true)"
+fi
+if [[ "$systemd_state" != "running" && "$systemd_state" != "degraded" ]]; then
+  if ! kit_wslconf_has_systemd; then
+    info "Enabling systemd in $WSL_CONF (required for the docker service)"
+    if grep -qsE '^[[:space:]]*\[boot\]([[:space:]]*(#.*)?)?$' "$WSL_CONF" 2>/dev/null; then
+      updated_wslconf="$(awk '
+        BEGIN { in_boot=0; done=0 }
+        /^[[:space:]]*\[/ {
+          if (in_boot && !done) { print "systemd=true"; done=1 }
+          in_boot = ($0 ~ /^[[:space:]]*\[boot\]([[:space:]]*(#.*)?)?$/)
+          print
+          next
+        }
+        in_boot && /^[[:space:]]*systemd[[:space:]]*=/ {
+          if (!done) { print "systemd=true"; done=1 }
+          next
+        }
+        { print }
+        END { if (in_boot && !done) print "systemd=true" }
+      ' "$WSL_CONF")"
+      kit_run sudo tee "$WSL_CONF" > /dev/null <<< "$updated_wslconf"
+    else
+      kit_run sudo tee -a "$WSL_CONF" > /dev/null <<< $'\n[boot]\nsystemd=true'
+    fi
     warn "systemd enabled - after this script finishes, run 'wsl --shutdown' from Windows and reopen this terminal."
   fi
 fi
 
-if command -v systemctl >/dev/null && systemctl is-system-running >/dev/null 2>&1; then
+if [[ "$systemd_state" == "running" || "$systemd_state" == "degraded" ]]; then
   info "Enabling and starting the docker service"
   kit_run sudo systemctl enable --now docker
 else
@@ -205,7 +267,7 @@ NEXT
 # Desktop coexistence auto-check (read-only, best-effort): catches the common
 # case of Desktop's WSL integration being ON while we installed - the user
 # learns immediately instead of on the first weird docker call.
-if [[ -x setup/protect-distro.sh ]]; then
+if [[ -x "$SCRIPT_DIR/protect-distro.sh" ]]; then
   info "Docker Desktop coexistence check:"
-  ./setup/protect-distro.sh check || true
+  "$SCRIPT_DIR/protect-distro.sh" check || true
 fi

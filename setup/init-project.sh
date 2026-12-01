@@ -21,7 +21,7 @@ usage() {
 Usage: setup/init-project.sh <stack> <name> [target-dir]
 
   stack:  rust | go | node-ts
-  name:   project name (registry-safe: [A-Za-z0-9][A-Za-z0-9._-]*)
+  name:   project name (lowercase OCI-safe: [a-z0-9][a-z0-9._-]*[a-z0-9])
           used verbatim in .env: CACHE_REF=127.0.0.1:5000/<name>:buildcache
 
 Copies templates/<stack>/ + templates/build.sh + build.ps1 into the
@@ -34,15 +34,25 @@ KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KIT_DRY_RUN="${KIT_DRY_RUN:-0}"
 KIT_YES="${KIT_YES:-0}"
 POSITIONAL=()
+end_opts=0
 for arg in "$@"; do
-  case "$arg" in
-    --dry-run) KIT_DRY_RUN=1 ;;
-    --yes)     KIT_YES=1 ;;
-    -h|--help) usage; exit 0 ;;
-    *) POSITIONAL+=("$arg") ;;
-  esac
+  if [[ "$end_opts" -eq 0 ]]; then
+    case "$arg" in
+      --dry-run) KIT_DRY_RUN=1; continue ;;
+      --yes)     KIT_YES=1; continue ;;
+      -h|--help) usage; exit 0 ;;
+      --)        end_opts=1; continue ;;
+      -*)        warn "Unknown option: $arg"; usage >&2; exit 2 ;;
+    esac
+  fi
+  POSITIONAL+=("$arg")
 done
 export KIT_DRY_RUN KIT_YES
+if [[ ${#POSITIONAL[@]} -gt 3 ]]; then
+  warn "Too many arguments."
+  usage >&2
+  exit 2
+fi
 
 stack="${POSITIONAL[0]:-}"
 name="${POSITIONAL[1]:-}"
@@ -56,8 +66,8 @@ case "$stack" in
   rust|go|node-ts) : ;;
   *) warn "Unknown stack: $stack"; usage >&2; exit 2 ;;
 esac
-if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-  warn "Invalid project name: $name (use [A-Za-z0-9][A-Za-z0.9._-]* - it goes into the registry ref)"
+if [[ ! "$name" =~ ^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$ || "$name" == *".."* ]]; then
+  warn "Invalid project name: $name (use lowercase [a-z0-9][a-z0-9._-]*[a-z0-9], no '..' - it goes into the registry ref)"
   usage >&2
   exit 2
 fi
@@ -65,6 +75,25 @@ if [[ ! -d "$KIT_ROOT/templates/$stack" ]]; then
   warn "Template dir missing: $KIT_ROOT/templates/$stack"
   exit 1
 fi
+
+if [[ "$target" == /* ]]; then
+  abs_target="$target"
+else
+  abs_target="$PWD/$target"
+fi
+if command -v realpath >/dev/null 2>&1; then
+  abs_target="$(realpath -m -- "$abs_target" 2>/dev/null || printf '%s' "$abs_target")"
+fi
+case "$abs_target" in
+  /mnt/*)
+    if [[ "${KIT_ALLOW_MNT:-0}" == "1" ]]; then
+      warn "Target path is on a Windows mount ($abs_target); builds will be slower than Linux ext4."
+    else
+      warn "Refusing target on Windows mount ($abs_target) - use Linux ext4 (e.g. ~/work/) or override with KIT_ALLOW_MNT=1."
+      exit 1
+    fi
+    ;;
+esac
 
 # Refuse to clobber: target must not exist or must be empty.
 if [[ -e "$target" && -n "$(ls -A "$target" 2>/dev/null || true)" ]]; then
@@ -79,13 +108,13 @@ kit_consent "init-project plan ($stack -> $target):
   - write .env: CACHE_REF=127.0.0.1:5000/$name:buildcache
                 IMAGE=127.0.0.1:5000/$name:latest"
 
-kit_run mkdir -p "$target"
-kit_run cp -r "$KIT_ROOT/templates/$stack/." "$target/"
-kit_run cp "$KIT_ROOT/templates/build.sh" "$KIT_ROOT/templates/build.ps1" "$target/"
+kit_run mkdir -p -- "$target"
+kit_run cp -r -- "$KIT_ROOT/templates/$stack/." "$target/"
+kit_run cp -- "$KIT_ROOT/templates/build.sh" "$KIT_ROOT/templates/build.ps1" "$target/"
 # Herestring (not a pipe) - dry-run's kit_run does not read stdin.
-kit_run tee "$target/.env" > /dev/null <<< "CACHE_REF=127.0.0.1:5000/$name:buildcache
+kit_run tee -- "$target/.env" > /dev/null <<< "CACHE_REF=127.0.0.1:5000/$name:buildcache
 IMAGE=127.0.0.1:5000/$name:latest"
-kit_run chmod +x "$target/build.sh"
+kit_run chmod +x -- "$target/build.sh"
 
 if kit_is_dry_run; then
   kit_dry_run_footer
@@ -98,7 +127,7 @@ cat <<'NEXT'
 Next steps:
   1. cd into the project
   2. ./build.sh            # cache-aware build; CACHE_REF already in .env
-  3. docker compose -f docker-compose.yml --profile dev up   # dev server
+  3. docker compose up dev   # dev server (prod check: docker compose --profile prod up prod)
   4. ./setup/doctor.sh (from the kit) for the daily health report
 
 NEXT

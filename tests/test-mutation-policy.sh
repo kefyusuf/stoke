@@ -61,4 +61,33 @@ t "consent: EOF message names the unattended override" assert_contains "$msg" "K
 t "consent: KIT_YES=1 proceeds without stdin" consent_unattended
 t "consent: dry-run never prompts, explains itself" consent_dryrun_noprompt
 
+# --- Issue #20: stderr routing, NO_COLOR/non-TTY, fd 3 leak, KIT_YES plan ---
+
+warn_stdout="$(warn "oops" 2>/dev/null)"
+t "warn writes nothing to stdout" assert_eq "" "$warn_stdout"
+warn_stderr="$(warn "oops" 2>&1 >/dev/null)"
+t "warn writes to stderr" assert_contains "$warn_stderr" "oops"
+
+no_color_info="$(NO_COLOR=1 info "plain")"
+no_color_warn="$(NO_COLOR=1 warn "plain" 2>&1)"
+no_esc() { [[ "$1" != *$'\033'* ]]; }
+t "NO_COLOR suppresses ANSI in info" no_esc "$no_color_info"
+t "NO_COLOR suppresses ANSI in warn" no_esc "$no_color_warn"
+t "non-TTY suppresses ANSI in info" no_esc "$(info "piped")"
+t "non-TTY suppresses ANSI in warn" no_esc "$(warn "piped" 2>&1)"
+
+sandbox_reset
+cat > "$SB_BIN/check-fd3" <<'EOF'
+#!/usr/bin/env bash
+if { true >&3; } 2>/dev/null; then
+  exit 1
+fi
+exit 0
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/check-fd3"
+t "kit_run normal mode does not leak fd 3 to child processes" kit_run check-fd3
+
+yes_out="$(KIT_YES=1 kit_consent "My audit plan" </dev/null 2>&1)"
+t "KIT_YES=1 still prints the plan summary" assert_contains "$yes_out" "My audit plan"
+
 suite_done "mutation-policy"

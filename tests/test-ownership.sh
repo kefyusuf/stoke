@@ -18,6 +18,8 @@ TEARDOWN="$HERE/../setup/teardown.sh"
 WSL2_REL='5.15.167.4-microsoft-standard-WSL2'
 REAL_TEE="$(command -v tee 2>/dev/null || echo tee)"
 REAL_RM="$(command -v rm 2>/dev/null || echo rm)"
+REAL_INSTALL="$(command -v install 2>/dev/null || echo install)"
+VALID_GPG_FPR="fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:"
 
 SUITE_STATE=$("$REAL_MKTEMP" -d)
 SUITE_HOME=$("$REAL_MKTEMP" -d)
@@ -40,9 +42,25 @@ own_engine_run() {
   sandbox_path
   stub_cmd uname "$WSL2_REL"
   sudo_stub
-  stub_cmd apt-get ''
-  stub_cmd curl ''
-  stub_cmd install ''
+  stub_cmd apt-get '' "${OWN_APT_RC-0}"
+  cat > "$SB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "curl $*" >> "$STUB_LOG"
+out=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$a"; break; fi
+  prev="$a"
+done
+if [[ -n "$out" ]]; then : > "$out"; fi
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/curl"
+  stub_cmd gpg "$VALID_GPG_FPR"
+  cat > "$SB_BIN/install" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "install \$*" >> "\$STUB_LOG"
+exec "$REAL_INSTALL" "\$@"
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/install"
   stub_cmd chmod ''
   stub_cmd dpkg 'amd64'
   stub_cmd systemctl 'running'
@@ -71,6 +89,8 @@ EOF
   ENGINE_OUT="$( ( export KIT_OS_RELEASE_FILE="$osrel"
                    export KIT_APT_LIST="$aptdir/docker.list"
                    export KIT_APT_KEYRING="$aptdir/docker.asc"
+                   export KIT_WSL_CONF="$aptdir/wsl.conf"
+                   export SUDO_USER="${OWN_SUDO_USER-kitrunner}"
                    bash "$ENGINE" "$@" </dev/null ) 2>&1 3>&1 )"
   ENGINE_RC=$?
 }
@@ -118,6 +138,8 @@ t "fresh install installs docker-ce" \
 t "manifest records docker-ce absent before install" manifest_has "DOCKER_CE_PRESENT=0"
 t "manifest records docker group absent" manifest_has "GROUP_PRESENT=0"
 t "manifest records user not in docker group" manifest_has "USER_IN_GROUP=0"
+t "manifest records TARGET_USER atomically" manifest_has "TARGET_USER=kitrunner"
+t "no ownership.env.tmp leftover after install" bash -c '[[ ! -e "$1" ]]' _ "${OWNERSHIP}.tmp"
 
 # --- teardown consumes the fresh manifest: full reversal, then record cleanup ----
 
@@ -178,5 +200,14 @@ EOF
 own_teardown_run --yes
 t "teardown reports removed legacy packages" assert_contains "$TD_OUT" "docker.io"
 t "teardown shows the restore command" assert_contains "$TD_OUT" "apt-get install docker.io"
+
+# --- mid-run apt failure must not leave a stale ownership record -------------------
+
+"$REAL_RM" -f "$OWNERSHIP"
+OWN_APT_RC=1
+own_engine_run fresh --yes
+unset OWN_APT_RC
+t "apt-get failure aborts setup-engine" bash -c '[[ "$1" -ne 0 ]]' _ "$ENGINE_RC"
+t "failed setup leaves no stale ownership.env" bash -c '[[ ! -e "$1" ]]' _ "$OWNERSHIP"
 
 suite_done "ownership"

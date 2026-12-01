@@ -1,4 +1,3 @@
-#!/usr/bin/env bash
 # Shared library for the kit's WSL-side scripts: messaging + the WSL2 platform
 # guard. Sourced, not executed.
 #
@@ -14,8 +13,25 @@
 
 # shellcheck shell=bash
 
-info() { printf '\033[1;32m==> %s\033[0m\n' "$*"; }
-warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
+_kit_color() {
+  [[ -z "${NO_COLOR:-}" && "${TERM:-}" != "dumb" && -t "$1" ]]
+}
+
+info() {
+  if _kit_color 1; then
+    printf '\033[1;32m==> %s\033[0m\n' "$*"
+  else
+    printf '==> %s\n' "$*"
+  fi
+}
+
+warn() {
+  if _kit_color 2; then
+    printf '\033[1;33m!!  %s\033[0m\n' "$*" >&2
+  else
+    printf '!!  %s\n' "$*" >&2
+  fi
+}
 
 # Prints the detected platform: wsl2 | wsl1 | linux.
 #
@@ -66,11 +82,9 @@ kit_require_wsl2() {
 # every script that mutates asks for consent via kit_consent first. This is
 # what makes KIT_DRY_RUN=1 (preview) and KIT_YES=1 (unattended) universal.
 
-# Dry-run notices go to fd 3 (a copy of stderr, opened at lib load) so that
-# callers redirecting a kit_run call's stdout AND/OR stderr (`> /dev/null`,
-# `2>/dev/null || true`) can never swallow a notice.
-exec 3>&2
-
+# Dry-run notices go to fd 3 when opened by kit_consent (so callers redirecting
+# stdout/stderr do not swallow [DRY-RUN] output), otherwise stderr.
+# fd 3 is never opened unconditionally at source time, preventing fd leaks.
 kit_is_dry_run() { [[ "${KIT_DRY_RUN:-0}" == "1" ]]; }
 
 # kit_run <command...> — execute; or, in dry-run mode, print the exact
@@ -81,10 +95,14 @@ kit_is_dry_run() { [[ "${KIT_DRY_RUN:-0}" == "1" ]]; }
 # mutations use a herestring:  kit_run sudo tee FILE > /dev/null <<< "$data"
 kit_run() {
   if kit_is_dry_run; then
-    printf '[DRY-RUN] %s\n' "$*" >&3
+    if { true >&3; } 2>/dev/null; then
+      printf '[DRY-RUN] %s\n' "$*" >&3
+    else
+      printf '[DRY-RUN] %s\n' "$*" >&2
+    fi
     return 0
   fi
-  "$@"
+  "$@" 3>&-
 }
 
 kit_dry_run_footer() {
@@ -92,17 +110,19 @@ kit_dry_run_footer() {
 }
 
 # kit_consent <summary...> — print the change summary, then require consent:
-#   dry-run           -> no prompt (nothing will change)
-#   KIT_YES=1 / --yes -> proceed unattended
+#   dry-run           -> open fd 3, print summary, no prompt (nothing will change)
+#   KIT_YES=1 / --yes -> print summary, proceed unattended
 #   stdin y/yes       -> proceed
 #   stdin n / EOF     -> exit 1 with the unattended hint; nothing was touched
 kit_consent() {
   if kit_is_dry_run; then
+    exec 3>&2
     info "DRY-RUN: showing what would happen - no confirmation needed."
     printf '%s\n' "$*"
     return 0
   fi
   if [[ "${KIT_YES:-0}" == "1" ]]; then
+    printf '%s\n' "$*"
     info "Unattended mode (KIT_YES=1): skipping confirmation."
     return 0
   fi

@@ -34,8 +34,13 @@ cmd="\$1"
 case "\$cmd" in
   version) if [[ "\${DOCKER_VERSION_RC:-0}" == "0" ]]; then printf '29.9.3\n'; exit 0; else exit 1; fi ;;
   buildx)  printf 'buildx v0.28.0\n'; exit 0 ;;
-  context) printf 'kit-engine\n'; exit 0 ;;
-  info)    cat "\$DOCTOR_INFO"; exit 0 ;;
+  context) printf '%s\n' "\${DOCKER_CONTEXT_OUT-kit-engine}"; exit 0 ;;
+  info)    if [[ "\$*" == *"RegistryConfig.Mirrors"* ]]; then
+             grep '127\.0\.0\.1:' "\$DOCTOR_INFO" || true
+           else
+             cat "\$DOCTOR_INFO"
+           fi
+           exit 0 ;;
   ps)      cat "\$DOCKER_PS"; exit 0 ;;
   system)  printf 'Build Cache Usage: 1.2GB\n'; exit 0 ;;
   *) exit 0 ;;
@@ -44,6 +49,7 @@ EOF
   "$REAL_CHMOD" +x "$SB_BIN/docker"
   D_OUT="$( ( export KIT_DOCKER_CLI_PATH="$SB_BIN/docker"
               export DOCKER_VERSION_RC="${DOCKER_VERSION_RC:-0}"
+              if [[ -n "${DOCKER_CONTEXT_OUT+x}" ]]; then export DOCKER_CONTEXT_OUT; fi
               bash "$DOCTOR" "$@" </dev/null ) 2>&1 )"
   D_RC=$?
 }
@@ -116,6 +122,74 @@ printf 'kit-cache-registry\nkit-hub-mirror\n' > "$DOCKER_PS"
 : > "$DOCTOR_INFO"
 d_run
 t "unregistered mirror warns with the doc hint" \
+  assert_contains "$D_OUT" "NOT registered"
+
+# --- Issue #20: KIT_DOCKER_CLI_PATH, DOCKER_HOST, warnc, anchored ps, info format ---
+
+set_healthy
+POISON_DIR="$("$REAL_MKTEMP" -d)"
+cat > "$POISON_DIR/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "POISON CALLED" >&2
+exit 99
+EOF
+"$REAL_CHMOD" +x "$POISON_DIR/docker"
+# Build separate valid CLI outside PATH
+VALID_DIR="$("$REAL_MKTEMP" -d)"
+cp "$SB_BIN/docker" "$VALID_DIR/docker"
+"$REAL_CHMOD" +x "$VALID_DIR/docker"
+D_OUT="$( ( PATH="$POISON_DIR:$SANDBOX_ORIG_PATH"
+            stub_dir="$SB_BIN"
+            PATH="$POISON_DIR:$stub_dir:$SANDBOX_ORIG_PATH"
+            export KIT_DOCKER_CLI_PATH="$VALID_DIR/docker"
+            bash "$DOCTOR" </dev/null ) 2>&1 )"
+D_RC=$?
+t "KIT_DOCKER_CLI_PATH bypasses poison docker in PATH (exits 0)" assert_eq "0" "$D_RC"
+t "poison docker in PATH is never invoked" bash -c '[[ "$1" != *"POISON CALLED"* ]]' _ "$D_OUT"
+
+set_healthy
+D_OUT="$( ( export KIT_DOCKER_CLI_PATH="$SB_BIN/docker"
+            export DOCKER_HOST="tcp://127.0.0.1:2375"
+            bash "$DOCTOR" </dev/null ) 2>&1 )"
+D_RC=$?
+t "DOCKER_HOST override warns and counts in WARNS summary" assert_contains "$D_OUT" "0 fail, 1 warn"
+t "DOCKER_HOST warning mentions DOCKER_HOST" assert_contains "$D_OUT" "DOCKER_HOST"
+
+set_healthy
+DOCKER_CONTEXT_OUT=""
+d_run
+unset DOCKER_CONTEXT_OUT
+t "empty docker context increments WARNS count (warnc)" assert_contains "$D_OUT" "0 fail, 1 warn"
+
+printf 'my-kit-cache-registry-extra\n' > "$DOCKER_PS"
+: > "$DOCTOR_INFO"
+d_run
+t "anchored container match ignores substring name my-kit-cache-registry-extra" \
+  assert_contains "$D_OUT" "cache registry not running"
+
+printf 'kit-cache-registry\nkit-hub-mirror\n' > "$DOCKER_PS"
+printf 'Name: unrelated-node\nLabels:\n note=127.0.0.1:5001\n' > "$DOCTOR_INFO"
+# Override stub so non-format info emits note while format .RegistryConfig.Mirrors emits empty
+cat > "$SB_BIN/docker" <<EOF
+#!/usr/bin/env bash
+cmd="\$1"
+case "\$cmd" in
+  version) printf '29.9.3\n' ;;
+  buildx)  printf 'buildx v0.28.0\n' ;;
+  context) printf 'kit-engine\n' ;;
+  ps)      cat "\$DOCKER_PS" ;;
+  system)  printf 'Build Cache Usage: 1.2GB\n' ;;
+  info)    if [[ "\$*" == *"RegistryConfig.Mirrors"* ]]; then
+             printf ''
+           else
+             cat "\$DOCTOR_INFO"
+           fi ;;
+esac
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/docker"
+D_OUT="$( ( export KIT_DOCKER_CLI_PATH="$SB_BIN/docker"
+            bash "$DOCTOR" </dev/null ) 2>&1 )"
+t "mirror check inspects RegistryConfig.Mirrors instead of raw docker info grep" \
   assert_contains "$D_OUT" "NOT registered"
 
 suite_done "doctor"

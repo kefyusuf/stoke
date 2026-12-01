@@ -21,13 +21,61 @@ source "$KIT_LIB"
 
 kit_require_wsl2
 
-info()  { printf '\033[1;34m==> %s\033[0m\n' "$*"; }
-ok()    { printf '\033[1;32m  PASS  %s\033[0m\n' "$*"; }
-bad()   { printf '\033[1;31m  FAIL  %s\033[0m\n' "$*"; }
-warn()  { printf '\033[1;33m  WARN  %s\033[0m\n' "$*"; }
+info() { if _kit_color 1; then printf '\033[1;34m==> %s\033[0m\n' "$*"; else printf '==> %s\n' "$*"; fi; }
+ok()   { if _kit_color 1; then printf '\033[1;32m  PASS  %s\033[0m\n' "$*"; else printf '  PASS  %s\n' "$*"; fi; }
+bad()  { if _kit_color 2; then printf '\033[1;31m  FAIL  %s\033[0m\n' "$*" >&2; else printf '  FAIL  %s\n' "$*" >&2; fi; }
+warn() { if _kit_color 2; then printf '\033[1;33m  WARN  %s\033[0m\n' "$*" >&2; else printf '  WARN  %s\n' "$*" >&2; fi; }
+
+usage() {
+  cat <<'USAGE'
+Usage: setup/verify.sh [-h|--help]
+
+Runs two read-only smoke + cache checks against the local Docker + Buildx engine:
+  1. Local layer-cache speedup (cold vs warm build)
+  2. Cross-builder shared registry cache round trip (--cache-to / --cache-from)
+
+Env vars:
+  KIT_VERIFY_PORT   loopback port for throwaway registry (1..65535; default random)
+  KIT_ALLOW_LINUX   allow running outside WSL2 (1)
+USAGE
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage; exit 0 ;;
+    *) warn "Unknown option: $arg"; usage >&2; exit 2 ;;
+  esac
+done
+
+VERIFY_ALPINE_IMAGE="alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+VERIFY_REGISTRY_IMAGE="registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
 
 FAILURES=0
 fail() { bad "$*"; FAILURES=$((FAILURES + 1)); }
+
+PORT="${KIT_VERIFY_PORT:-$(( (RANDOM % 20000) + 30000 ))}"
+# Guard: KIT_VERIFY_PORT is operator input flowing into a docker arg — keep it a valid port.
+case "$PORT" in
+  ''|*[!0-9]*) fail "KIT_VERIFY_PORT must be a numeric port (1-65535), got: '$PORT'"; exit 1 ;;
+esac
+if (( 10#$PORT < 1 || 10#$PORT > 65535 )); then
+  fail "KIT_VERIFY_PORT out of range (1-65535): '$PORT'"
+  exit 1
+fi
+
+WORK=""
+REG_NAME="kit-verify-registry-$$"
+BUILDER_A="kit-verify-a-$$"
+BUILDER_B="kit-verify-b-$$"
+cleanup() {
+  docker buildx rm "$BUILDER_A" >/dev/null 2>&1 || true
+  docker buildx rm "$BUILDER_B" >/dev/null 2>&1 || true
+  docker rm -f "$REG_NAME" >/dev/null 2>&1 || true
+  docker rmi "127.0.0.1:${PORT}/kit-verify:cache" >/dev/null 2>&1 || true
+  docker rmi kit-verify:local >/dev/null 2>&1 || true
+  [[ -n "$WORK" ]] && rm -rf -- "$WORK"
+}
+trap cleanup EXIT
 
 # --- 0. environment ----------------------------------------------------------
 info "Checking environment"
@@ -51,10 +99,10 @@ WORK=$(mktemp -d)
 MARKER=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 cat > "$WORK/Dockerfile" <<EOF
 # syntax=docker/dockerfile:1
-FROM alpine:3.20
+FROM ${VERIFY_ALPINE_IMAGE}
 COPY marker /marker
 RUN echo "build \$MARKER" > /out.txt
-FROM alpine:3.20
+FROM ${VERIFY_ALPINE_IMAGE}
 COPY --from=0 /out.txt /out.txt
 EOF
 echo "$MARKER" > "$WORK/marker"
@@ -78,24 +126,7 @@ docker rmi kit-verify:local >/dev/null 2>&1 || true
 # --- 2. shared-registry cache round trip --------------------------------------
 info "Test 2/2: registry cache round trip (the local<->CI mechanism)"
 
-PORT="${KIT_VERIFY_PORT:-$(( (RANDOM % 20000) + 30000 ))}"
-# Guard: KIT_VERIFY_PORT is operator input flowing into a docker arg — keep it numeric.
-case "$PORT" in
-  ''|*[!0-9]*) fail "KIT_VERIFY_PORT must be a plain port number, got: '$PORT'"; exit 1 ;;
-esac
-REG_NAME="kit-verify-registry-$$"
-BUILDER_A="kit-verify-a-$$"
-BUILDER_B="kit-verify-b-$$"
-cleanup() {
-  docker buildx rm "$BUILDER_A" >/dev/null 2>&1 || true
-  docker buildx rm "$BUILDER_B" >/dev/null 2>&1 || true
-  docker rm -f "$REG_NAME" >/dev/null 2>&1 || true
-  docker rmi "127.0.0.1:$PORT/kit-verify:cache" >/dev/null 2>&1 || true
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
-
-docker run -d --name "$REG_NAME" -p "127.0.0.1:${PORT}:5000" registry:2 >/dev/null
+docker run -d --name "$REG_NAME" -p "127.0.0.1:${PORT}:5000" "$VERIFY_REGISTRY_IMAGE" >/dev/null
 info "Throwaway registry on 127.0.0.1:${PORT}"
 
 # Wait for the registry to accept connections (no curl dependency - use bash /dev/tcp).
