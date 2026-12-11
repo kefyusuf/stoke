@@ -40,6 +40,12 @@ t "ci.yml drops unhashed pip install" no_unhashed_pip
 REL="$WF_DIR/release.yml"
 t "release.yml defines pre-release verify gate job" grep -q '^  verify:' "$REL"
 t "release.yml release job depends on verify" grep -q 'needs: \[verify\]' "$REL"
+t "release.yml verify job grants checks: read" grep -q 'checks: read' "$REL"
+t "release.yml verifies exact-commit ci-ok check-run" grep -q 'commits/\${GITHUB_SHA}/check-runs' "$REL"
+t "release.yml checks ci-ok conclusion == success" grep -q 'ci-ok' "$REL"
+t "release.yml verifies tag-to-commit identity before archiving" grep -q 'rev-parse' "$REL"
+t "release.yml verifies sha256sum before attestation" grep -q 'sha256sum -c' "$REL"
+t "release.yml guards against overwriting a published release" grep -q 'isDraft' "$REL"
 attest_before_create() {
   local attest_line create_line
   attest_line="$(grep -n 'actions/attest-build-provenance@' "$REL" | head -n1 | cut -d: -f1)"
@@ -49,6 +55,19 @@ attest_before_create() {
 t "release.yml attests provenance before creating release" attest_before_create
 t "release.yml creates release as --draft" grep -q -- '--draft' "$REL"
 t "release.yml publishes release atomically via --draft=false" grep -q -- '--draft=false' "$REL"
+
+# --- releasing*.md: revision-bound checklist, draft recovery, GO/HOLD/PIVOT ---
+
+REL_DOC_EN="$HERE/../docs/releasing.md"
+REL_DOC_TR="$HERE/../docs/releasing.tr.md"
+t "releasing.md documents revision-bound evidence checklist" grep -qi 'evidence checklist' "$REL_DOC_EN"
+t "releasing.md separates provenance from runtime support matrix" grep -qi 'windows-e2e' "$REL_DOC_EN"
+t "releasing.md documents incomplete draft recovery" grep -qi 'draft' "$REL_DOC_EN"
+t "releasing.md defines GO / HOLD / PIVOT release gate" grep -qE 'GO.*HOLD.*PIVOT' "$REL_DOC_EN"
+t "releasing.tr.md documents revision-bound evidence checklist" grep -qi 'kanıt kontrol listesi' "$REL_DOC_TR"
+t "releasing.tr.md separates provenance from runtime support matrix" grep -qi 'windows-e2e' "$REL_DOC_TR"
+t "releasing.tr.md documents incomplete draft recovery" grep -qi 'taslak' "$REL_DOC_TR"
+t "releasing.tr.md defines GO / HOLD / PIVOT release gate" grep -qE 'GO.*HOLD.*PIVOT' "$REL_DOC_TR"
 
 # --- dependency-review.yml: explicit license policy ---------------------------
 
