@@ -103,6 +103,9 @@ own_teardown_run() {
   sudo_stub
   local c
   for c in systemctl apt-get docker gpasswd groupdel cp rmdir du; do stub_cmd "$c" ''; done
+  stub_cmd dpkg-query 'install ok installed' 0
+  stub_cmd getent 'docker:x:999:kitrunner' 0
+  stub_cmd id 'kitrunner docker' 0
   # rm passes through so the ownership record is REALLY removed; every rm
   # target is sandboxed via the KIT_* seams below.
   cat > "$SB_BIN/rm" <<EOF
@@ -115,8 +118,8 @@ EOF
               export KIT_WSLCONFIG="$SUITE_HOME/.wslconfig"
               export KIT_DOCKER_DATA_ROOT="$SUITE_HOME/docker-data"
               export KIT_TCP_DROPIN="$SUITE_HOME/kit-tcp.conf"
-              export KIT_APT_LIST="$SUITE_HOME/docker.list"
-              export KIT_APT_KEYRING="$SUITE_HOME/docker.asc"
+              export KIT_APT_LIST="${OWN_APT_LIST:-$SUITE_HOME/docker.list}"
+              export KIT_APT_KEYRING="${OWN_APT_KEYRING:-$SUITE_HOME/docker.asc}"
               bash "$TEARDOWN" "$@" </dev/null ) 2>&1 3>&1 )"
   TD_RC=$?
 }
@@ -178,12 +181,16 @@ own_engine_run fresh --yes
 t "re-run keeps the original manifest" manifest_has "DOCKER_CE_PRESENT=1"
 t "re-run says it keeps the record" assert_contains "$ENGINE_OUT" "keeping"
 
-# --- no manifest (pre-ownership install): warned fallback, full reversal ----------
+# --- no manifest (unknown ownership): safe preservation default vs --force-legacy
 
 "$REAL_RM" -f "$OWNERSHIP"
 own_teardown_run --yes
-t "manifest-less teardown warns" assert_contains "$TD_OUT" "ownership"
-t "manifest-less teardown still reverses fully" \
+t "manifest-less teardown warns about unknown ownership" assert_contains "$TD_OUT" "unknown"
+no_legacy_purge() { [[ "$(sandbox_calls)" != *"groupdel"* && "$(sandbox_calls)" != *"apt-get purge"* ]]; }
+t "manifest-less teardown preserves unknown system resources by default" no_legacy_purge
+
+own_teardown_run --yes --force-legacy
+t "manifest-less teardown with --force-legacy reverses fully" \
   assert_contains "$(sandbox_calls)" "groupdel docker"
 
 # --- removed legacy packages are reported with a restore path ---------------------
@@ -201,13 +208,133 @@ own_teardown_run --yes
 t "teardown reports removed legacy packages" assert_contains "$TD_OUT" "docker.io"
 t "teardown shows the restore command" assert_contains "$TD_OUT" "apt-get install docker.io"
 
-# --- mid-run apt failure must not leave a stale ownership record -------------------
+# --- zero-mutation apt-get update failure must not leave a stale ownership record -
 
 "$REAL_RM" -f "$OWNERSHIP"
 OWN_APT_RC=1
 own_engine_run fresh --yes
 unset OWN_APT_RC
 t "apt-get failure aborts setup-engine" bash -c '[[ "$1" -ne 0 ]]' _ "$ENGINE_RC"
-t "failed setup leaves no stale ownership.env" bash -c '[[ ! -e "$1" ]]' _ "$OWNERSHIP"
+t "failed setup before mutations leaves no stale ownership.env" bash -c '[[ ! -e "$1" ]]' _ "$OWNERSHIP"
+
+# --- partial install (APT repo written, then docker-ce install fails) -------------
+
+"$REAL_RM" -f "$OWNERSHIP"
+sandbox_new
+sandbox_path
+stub_cmd uname "$WSL2_REL"
+sudo_stub
+cat > "$SB_BIN/apt-get" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "apt-get $*" >> "$STUB_LOG"
+for a in "$@"; do
+  if [[ "$a" == "docker-ce" ]]; then exit 1; fi
+done
+exit 0
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/apt-get"
+cat > "$SB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "curl $*" >> "$STUB_LOG"
+out=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$a"; break; fi
+  prev="$a"
+done
+if [[ -n "$out" ]]; then printf 'KEYDATA\n' > "$out"; fi
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/curl"
+stub_cmd gpg "$VALID_GPG_FPR"
+cat > "$SB_BIN/install" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "install \$*" >> "\$STUB_LOG"
+exec "$REAL_INSTALL" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/install"
+stub_cmd chmod ''
+stub_cmd dpkg 'amd64'
+stub_cmd systemctl 'running'
+stub_cmd groupadd ''
+stub_cmd usermod ''
+cat > "$SB_BIN/tee" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "tee \$*" >> "\$STUB_LOG"
+exec "$REAL_TEE" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/tee"
+stub_cmd dpkg-query '' 1
+stub_cmd getent '' 1
+stub_cmd id 'kitrunner'
+partial_osrel=$("$REAL_MKTEMP"); printf 'ID=ubuntu\nVERSION_CODENAME=jammy\n' > "$partial_osrel"
+partial_apt=$("$REAL_MKTEMP" -d)
+ENGINE_OUT="$( ( export KIT_OS_RELEASE_FILE="$partial_osrel"
+                 export KIT_APT_LIST="$partial_apt/docker.list"
+                 export KIT_APT_KEYRING="$partial_apt/docker.asc"
+                 export KIT_WSL_CONF="$partial_apt/wsl.conf"
+                 export SUDO_USER=kitrunner
+                 bash "$ENGINE" --yes </dev/null ) 2>&1 3>&1 )"
+ENGINE_RC=$?
+t "partial install exits non-zero when docker-ce fails" bash -c '[[ "$1" -ne 0 ]]' _ "$ENGINE_RC"
+t "partial install records SETUP_STATE=partial" manifest_has "SETUP_STATE=partial"
+t "partial install records MUTATED_APT_REPO=1" manifest_has "MUTATED_APT_REPO=1"
+t "partial install records MUTATED_PACKAGES=0" manifest_has "MUTATED_PACKAGES=0"
+
+OWN_APT_LIST="$partial_apt/docker.list" OWN_APT_KEYRING="$partial_apt/docker.asc" own_teardown_run --yes
+t "teardown after partial install exits 0" assert_eq "0" "$TD_RC"
+t "teardown after partial install removes APT files" bash -c '[[ ! -e "$1" && ! -e "$2" ]]' _ "$partial_apt/docker.list" "$partial_apt/docker.asc"
+no_purge_partial() { [[ "$(sandbox_calls)" != *"apt-get purge"* && "$(sandbox_calls)" != *"groupdel"* ]]; }
+t "teardown after partial install does not purge or delete group" no_purge_partial
+t "teardown after partial install removes ownership record" bash -c '[[ ! -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$partial_apt" "$partial_osrel"
+
+# --- externally modified APT list is preserved and ownership record kept ----------
+
+"$REAL_RM" -f "$OWNERSHIP"
+ext_apt=$("$REAL_MKTEMP" -d)
+printf 'deb [arch=amd64] https://example.com/custom jammy stable\n' > "$ext_apt/docker.list"
+printf 'KEY\n' > "$ext_apt/docker.asc"
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=0
+GROUP_PRESENT=0
+USER_IN_GROUP=0
+APT_REPO_PRESENT=0
+APT_LIST_PRESENT=0
+APT_KEYRING_PRESENT=0
+MUTATED_APT_REPO=1
+MUTATED_PACKAGES=1
+MUTATED_SERVICE=1
+MUTATED_GROUP=1
+MUTATED_USER_GROUP=1
+APT_LIST_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+EOF
+OWN_APT_LIST="$ext_apt/docker.list" OWN_APT_KEYRING="$ext_apt/docker.asc" own_teardown_run --yes
+t "externally changed APT list warns" assert_contains "$TD_OUT" "externally"
+t "externally changed APT list is preserved" bash -c '[[ -f "$1" ]]' _ "$ext_apt/docker.list"
+t "ownership record retained when external resource preserved" bash -c '[[ -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$ext_apt" "$OWNERSHIP"
+
+# --- pre-existing subset (group pre-existing, docker-ce kit-installed) ------------
+
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=0
+GROUP_PRESENT=1
+USER_IN_GROUP=0
+APT_REPO_PRESENT=0
+MUTATED_APT_REPO=1
+MUTATED_PACKAGES=1
+MUTATED_SERVICE=1
+MUTATED_GROUP=0
+MUTATED_USER_GROUP=1
+TARGET_USER=kitrunner
+EOF
+own_teardown_run --yes
+t "subset ownership purges kit-installed docker-ce" assert_contains "$(sandbox_calls)" "apt-get purge -y docker-ce"
+no_groupdel_subset() { [[ "$(sandbox_calls)" != *"groupdel"* ]]; }
+t "subset ownership preserves pre-existing docker group" no_groupdel_subset
+t "subset ownership removes kit-added user membership" assert_contains "$(sandbox_calls)" "gpasswd -d"
 
 suite_done "ownership"

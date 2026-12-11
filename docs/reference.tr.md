@@ -77,7 +77,7 @@ WSL2 Docker Engine'i Windows-native araçlara (`docker.exe`, VS Code Docker pane
 
 ### `setup/setup-engine.sh`
 
-Ubuntu/Debian WSL2 içinde Docker'ın resmi APT deposundan Docker Engine CE, `docker-buildx-plugin` ve `docker-compose-plugin` kurar (imza anahtarı `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` parmak iziyle doğrulanır), gerekirse `/etc/wsl.conf` içinde `systemd` açar, kullanıcıyı `docker` grubuna ekler ve `teardown.sh`'in yalnızca kitin kurduklarını kaldırması için `/var/lib/stoke/ownership.env` dosyasını atomik olarak yazar.
+Ubuntu/Debian WSL2 içinde Docker'ın resmi APT deposundan Docker Engine CE, `docker-buildx-plugin` ve `docker-compose-plugin` kurar (imza anahtarı `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` parmak iziyle doğrulanır), gerekirse `/etc/wsl.conf` içinde `systemd` açar, kullanıcıyı `docker` grubuna ekler ve `teardown.sh`'in yalnızca kitin gerçekten oluşturduğu kaynakları (yarıda kalmış kurulum kurtarma dahil) geri alabilmesi için `/var/lib/stoke/ownership.env` dosyasına kaynak bazlı ön-durum ve ilerleme (`SETUP_STATE=in_progress|partial|completed`, `MUTATED_*`, APT SHA-256 özetleri) yazar.
 
 ```bash
 ./setup/setup-engine.sh [--dry-run] [--yes] [-h|--help]
@@ -157,16 +157,17 @@ Canlı yerel doğrulama (yoksa sabitli imajları çeker, geçici imajlar derler,
 
 ### `setup/teardown.sh`
 
-`setup-engine.sh` ve `windows-context.ps1` tarafından yapılan tüm değişiklikleri ters güvenli sırayla geri alır; `/var/lib/stoke/ownership.env` kaydına bakarak kit öncesi mevcut Docker kurulumlarına dokunmaz.
+`setup-engine.sh` ve `windows-context.ps1` tarafından kurulanları `/var/lib/stoke/ownership.env` (v1/v2) kaydına göre kaynak bazında (yarıda kalmış kurulumlar dahil) ters güvenli sırayla geri alır. Sahiplik kaydı yoksa veya bozuksa sistem paketleri/grupları/servisleri varsayılan olarak korunur (`--force-legacy` verilmedikçe yalnızca kit-adlı kaynaklar temizlenir); dışarıdan değiştirilmiş APT dosyaları korunur; zorunlu bir geri alma adımı başarısız olursa kayıt kurtarma için saklanır, tamamlanma mesajı verilmez ve `exit 1` ile çıkar.
 
 ```bash
-./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [-h|--help]
+./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [--force-legacy] [-h|--help]
 ```
 
 | Bayrak | Varsayılan | Etkisi |
 |---|---|---|
 | `--purge-data` | kapalı | Docker veri kökünü (`/var/lib/docker`) de siler. Bu bayrak olmadan imaj/volume verileri korunur. |
 | `--restore-wslconfig` | kapalı | `setup-wsl.ps1` tarafından oluşturulan en yeni `%USERPROFILE%\.wslconfig.bak.*` yedeğini geri yükler. |
+| `--force-legacy` | kapalı | `/var/lib/stoke/ownership.env` yokken veya bozukken tam sistem paketi/grup/servis geri alımını açar. |
 
 ---
 

@@ -157,14 +157,14 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 | `setup/setup-wsl.ps1` | Windows-side bootstrap: WSL2, distro, `.wslconfig` |
 | `setup/.wslconfig.template` | Annotated memory/CPU/swap limits |
 | `setup/lib/common.sh` | Shared bash helpers: colors, non-TTY handling, mutation policy (`--dry-run` / `--yes`), WSL2 guard |
-| `setup/setup-engine.sh` | WSL-side Docker Engine + buildx + compose install (reuses an existing engine; snapshots ownership) |
+| `setup/setup-engine.sh` | WSL-side Docker Engine + buildx + compose install (reuses an existing engine; records per-resource ownership & mutation progress) |
 | `setup/setup-nerdctl.sh` | Optional lighter variant: containerd + nerdctl |
 | `setup/protect-distro.sh` | Guard against Docker Desktop CLI/socket shadowing (`check` and `fix`) |
 | `setup/verify.sh` | Smoke test + cache benchmark (first vs second build) |
 | `setup/doctor.sh` | Daily read-only health report (FAIL/WARN/INFO lines) |
 | `setup/init-project.sh` | Project scaffolder: stack template + wrappers + project-scoped `.env` |
 | `setup/windows-context.ps1` | Opt-in Windows-side access via unauthenticated loopback TCP (`127.0.0.1:2375`, root-equivalent for local processes; `-Undo` reverses) |
-| `setup/teardown.sh` | Reverses kit mutations in safe order; keeps pre-existing resources via the ownership record (data/config deletes strictly opt-in) |
+| `setup/teardown.sh` | Reverses kit mutations in safe order; preserves pre-existing, externally modified, and unknown resources by default (`--force-legacy` for legacy installs; data/config deletes opt-in) |
 | `cache-stack/` | `registry:3` (digest-pinned, read-only hardened, GC-enabled) + pull-through mirror (`127.0.0.1` only) |
 | `templates/` | Generic multi-stage Dockerfile + cache-aware build wrappers |
 | `templates/node-ts/` | Runnable Node 26 + TypeScript 7 sample: prod + dev targets, `/pnpm/store` cache mount, `/healthz`, graceful shutdown, `USER 1000:1000`, CIS-hardened compose |

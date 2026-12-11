@@ -156,14 +156,14 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 | `setup/setup-wsl.ps1` | Windows tarafı: WSL2, distro, `.wslconfig` |
 | `setup/.wslconfig.template` | Yorumlu RAM/CPU/swap sınırları |
 | `setup/lib/common.sh` | Ortak bash yardımcıları: renkler, non-TTY uyumu, mutasyon politikası (`--dry-run` / `--yes`), WSL2 kontrolü |
-| `setup/setup-engine.sh` | WSL içi Docker Engine + buildx + compose kurulumu (mevcut motoru yeniden kullanır; sahiplik kaydı tutar) |
+| `setup/setup-engine.sh` | WSL içi Docker Engine + buildx + compose kurulumu (mevcut motoru yeniden kullanır; kaynak bazlı sahiplik ve mutasyon ilerlemesi tutar) |
 | `setup/setup-nerdctl.sh` | Opsiyonel daha hafif varyant: containerd + nerdctl |
 | `setup/protect-distro.sh` | Docker Desktop CLI/soket gölgelemesine karşı koruma (`check` ve `fix`) |
 | `setup/verify.sh` | Smoke test + cache benchmark (ilk ve ikinci build) |
 | `setup/doctor.sh` | Günlük salt-okunur sağlık raporu (FAIL/WARN/INFO satırları) |
 | `setup/init-project.sh` | Proje iskeletleyici: stack şablonu + sarmalayıcılar + proje-özel `.env` |
 | `setup/windows-context.ps1` | Kit motoruna opt-in Windows erişimi (kimlik doğrulamasız loopback TCP `127.0.0.1:2375`, yerel işlemler için root eşdeğer; `-Undo` geri alır) |
-| `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; sahiplik kaydı sayesinde önceden var olan kaynakları korur (veri/config silme kesinlikle opt-in) |
+| `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; önceden var olan, dışarıdan değişmiş ve sahipliği bilinmeyen kaynakları varsayılan olarak korur (eski kurulumlar için `--force-legacy`; veri/config silme opt-in) |
 | `cache-stack/` | `registry:3` (digest sabitli, read-only sertleştirilmiş, GC açık) + pull-through mirror (yalnızca `127.0.0.1`) |
 | `templates/` | Genel multi-stage Dockerfile + cache uyumlu build sarmalayıcıları |
 | `templates/node-ts/` | Çalışan Node 26 + TypeScript 7 örneği: prod + dev target'lar, `/pnpm/store` cache mount, `/healthz`, düzgün kapanma, `USER 1000:1000`, CIS sertleştirilmiş compose |
