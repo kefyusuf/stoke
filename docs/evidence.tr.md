@@ -88,30 +88,34 @@ yeniden üretir.
   [pnpm tartışması #6374](https://github.com/orgs/pnpm/discussions/6374)
 - Genel kural: cache anahtarını lockfile hash'ine bağla, CI'da `--frozen-lockfile` kullan.
 
-## Bu kitin kendi ölçümleri
+## Bu kitin kendi ölçümleri (tarihsel tek-makine referansı)
 
 2026-11-04'te kit yazarının makinesinde kaydedildi — **Windows 11 host, WSL2
-Ubuntu-24.04 distro, distro içinde Docker Engine 29.9.3**. Tek makine, yol gösterici
-rakamlar; `setup/verify.sh`'i kendi makinenizde koşup karşılaştırın.
+Ubuntu-24.04 distro, distro içinde Docker Engine 29.9.3**. Bu verileri çoklu-makine
+benchmark'ı veya güncel sürüm garantisi olarak değil, **tarihsel** tek-makine kanıtı
+olarak görün; yerel mekanizmayı kendi makinenizde doğrulamak için `setup/verify.sh`
+çalıştırın.
 
-| Ne | Sonuç |
+| Ne | Tarihsel sonuç (2026-11-04) |
 |---|---|
 | `verify.sh` katman-cache hızlanması | **7x** (warm build ~1.3 sn vs **base imaj pull dahil** cold build; salt katman delta'sı değil) |
-| `verify.sh` registry round trip | Builder B (taze, boş store) `--cache-from` ile **CACHED** — iki kez test edildi: Docker Desktop 29.9.2 altında ve distro içi Engine 29.9.3 altında |
+| `verify.sh` registry round trip | Builder B (taze, boş store) aynı hosttaki loopback registry üzerinden `--cache-from` ile **CACHED** — Docker Desktop 29.9.2 ve distro içi Engine 29.9.3 altında test edildi |
 | Stack şablonları | **node-ts, rust, go: 6 target'ın tamamı (prod+dev) build edildi; 3 prod konteyneri WSL motorunda HTTP 200 yanıtladı** |
 | Gerçek geçiş | Docker Desktop → WSL2-içi Engine canlı yapıldı; örtüşme döneminde iki motor paralel çalıştı |
 | Canlı koşuların yakaladığı hatalar | Rust dummy-binary mtime tuzağı (sessiz bayat binary — exit 0, sunucu yok) ve cache-mount katmana yazılmaz tuzağı; ikisi de şablonlarda düzeltildi |
 
-## Kendi kendini doğrulama
+## Kendi kendini doğrulama (mekanizma dumanı, zamanlama ve makineler-arası CI ayrımı)
 
 ```bash
 ./setup/verify.sh
 ```
 
-1. Küçük bir imajı iki kez build eder ve hızlanmayı raporlar (katman cache hit'i).
-2. Cache'i geçici bir yerel registry'ye yazar, ardından *taze* bir BuildKit builder ile
-   `cache-from` üzerinden yeniden build eder — makineler-arası (yerel ⇄ CI) cache
-   yeniden kullanımının makinenizde çalıştığını kanıtlar.
+`setup/verify.sh` üç ayrı kontrolü birbirinden ayırır:
+1. **İşlevsel yerel cache + çıktı doğruluğu:** tek kullanımlık bir fixture'ı iki kez derler, hedef adımda adım-bazlı `CACHED` durumunu kontrol eder (ilgisiz adımlardan gelen yanlış-pozitifleri engeller) ve konteyner çıktısının çalışma işaretçisiyle eşleştiğini doğrular.
+2. **Zamanlama karakterizasyonu (ölümcül olmayan):** sabitlenmiş base imajı önceden çeker, tekrarlı sıcak derlemeler çalıştırır (`--runs N`, varsayılan `3`) ve `cold`, `warm_min`, `warm_median`, `warm_max` ile `spread` değerlerini raporlar. Gürültülü host zamanlaması uyarı basar ama işlevsel cache doğrulamasını düşürmez.
+3. **Loopback registry döngüsü + negatif kontrol:** Builder A geçici `127.0.0.1` `registry:3` üzerine `--cache-to mode=max` yazar, taze bir **negatif kontrol** builder'ı `--cache-from` *olmadan* derler (soğuk yeniden derlemeli) ve taze Builder B `--cache-from` *ile* derler (hedef adımda `CACHED` vurup aynı çıktıyı üretmelidir).
+
+**Kapsam sınırı:** `setup/verify.sh` geçişi tek makinede **LOCAL MECHANISM PASS** sağlar. Ortamın üretim/CI cache için hazır olduğunu iddia etmeden önce kimlik doğrulamalı uzak registry'yi ve bağımsız iki-host / CI runner el sıkışmasını ayrıca doğrulayın.
 
 RAM iddiası için kendi makinenizde önce/sonra temel ölçüm alın: Docker Desktop ile ve
 stoke'un WSL2 Engine + `.wslconfig` (`memory=` sınırı ve `autoMemoryReclaim=gradual`)

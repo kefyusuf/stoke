@@ -31,10 +31,10 @@ Türkçe README: [README.tr.md](README.tr.md)
 
 Full claim-by-claim citations: [docs/evidence.md](docs/evidence.md)
 
-## Proof, captured
+## Proof, captured (historical single-machine baseline, 2026-11-04)
 
 <details>
-<summary>Real output from a verify.sh run (WSL engine, 2026-11-04)</summary>
+<summary>Historical verify.sh run on a single host (WSL engine, 2026-11-04; cold build included base-image pull)</summary>
 
 ```text
   PASS  warm build: 1308 ms
@@ -45,6 +45,8 @@ Full claim-by-claim citations: [docs/evidence.md](docs/evidence.md)
 
   ALL CHECKS PASSED - this machine is cache-ready.
 ```
+
+> Note: current `setup/verify.sh` pre-pulls the base image, separates functional step-specific cache hits and output checks from timing characterization, runs a no-import negative control, and reports `LOCAL MECHANISM PASS` (remote registries and cross-machine CI runners require separate qualification).
 </details>
 
 <details>
@@ -134,7 +136,7 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 | `./setup/doctor.sh` | One-pass read-only health report: daemon, buildx, context, systemd, Desktop CLI shadowing, cache stack, mirror registration, disk |
 | `./setup/init-project.sh <stack> <name>` | Scaffold a project: stack template + cache wrappers + project-scoped `.env` (`rust \| go \| node-ts`) |
 | `./setup/windows-context.ps1` | Opt-in loopback bridge (`127.0.0.1:2375`) for Windows tools (PowerShell CLI, VS Code Docker panel); **unauthenticated & root-equivalent** to any host/WSL process — prefer in-WSL Docker or IDE WSL Remote if unneeded (`-Undo` reverses) |
-| `./setup/verify.sh` | Benchmark: cold vs cached build + registry cache round trip |
+| `./setup/verify.sh` | Live local check: step-specific cache smoke, timing characterization (median/spread), and loopback registry round trip with negative control |
 | `./setup/protect-distro.sh check` | Who owns the CLI/socket when Docker Desktop coexists |
 | `./setup/teardown.sh --dry-run` | Preview the full uninstall; run without the flag to apply |
 
