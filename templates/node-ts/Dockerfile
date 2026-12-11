@@ -20,9 +20,20 @@ WORKDIR /app
 FROM runtime AS base
 ENV PNPM_HOME=/pnpm
 ENV PATH="/pnpm:$PATH"
-# Node >= 25 images no longer ship corepack - install pnpm via npm instead.
-# Keep the version in sync with package.json "packageManager".
-RUN npm install -g pnpm@9.15.0 && npm cache clean --force && rm -rf /root/.npm
+ARG PNPM_VERSION=9.15.0
+ARG PNPM_SHA256=09a8fe31a34fda706354680619f4002f4ccef6dadff93240d24ef6c831f0fd28
+# Node >= 25 images no longer ship corepack; install pnpm from the official
+# npm registry tarball with SHA-256 verification (avoids unpinned npm CLI install).
+# Keep PNPM_VERSION in sync with package.json "packageManager".
+RUN set -eu; \
+    wget -qO /tmp/pnpm.tgz "https://registry.npmjs.org/pnpm/-/pnpm-${PNPM_VERSION}.tgz"; \
+    printf '%s  /tmp/pnpm.tgz\n' "${PNPM_SHA256}" > /tmp/pnpm.tgz.sha256; \
+    sha256sum -c /tmp/pnpm.tgz.sha256; \
+    mkdir -p /pnpm; \
+    tar -xzf /tmp/pnpm.tgz -C /pnpm; \
+    chmod +x /pnpm/package/bin/pnpm.cjs; \
+    ln -sf /pnpm/package/bin/pnpm.cjs /pnpm/pnpm; \
+    rm -f /tmp/pnpm.tgz /tmp/pnpm.tgz.sha256
 
 # --- deps: lockfile-first = the shared cache key -------------------------------
 FROM base AS deps
