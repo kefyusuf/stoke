@@ -89,30 +89,33 @@ hardware.
   [pnpm discussion #6374](https://github.com/orgs/pnpm/discussions/6374)
 - General: key cache entries on lockfile hashes, use `--frozen-lockfile` in CI.
 
-## This kit's own measurements
+## This kit's own measurements (historical single-machine baseline)
 
 Recorded 2026-11-04 on the kit author's machine — **Windows 11 host, WSL2 Ubuntu-24.04
-distro, Docker Engine 29.9.3 inside the distro**. Single machine, indicative numbers;
-rerun `setup/verify.sh` on yours and compare.
+distro, Docker Engine 29.9.3 inside the distro**. Keep these as **historical** single-machine
+indicative evidence, not a multi-host benchmark or current-revision guarantee; rerun
+`setup/verify.sh` on your machine to qualify the local mechanism.
 
-| What | Result |
+| What | Historical result (2026-11-04) |
 |---|---|
 | `verify.sh` layer-cache speedup | **7×** (warm build ~1.3 s vs. cold build **including base-image pull**, not pure build-step layer delta) |
-| `verify.sh` registry round trip | Builder B (fresh, empty store) hit **CACHED** via `--cache-from` — tested twice: under Docker Desktop 29.9.2 and under the in-distro Engine 29.9.3 |
+| `verify.sh` registry round trip | Builder B (fresh, empty store) hit **CACHED** via `--cache-from` on the same host's loopback registry — tested under Docker Desktop 29.9.2 and under the in-distro Engine 29.9.3 |
 | Stack templates | **node-ts, rust, go: all 6 targets (prod+dev) built; 3 prod containers answered HTTP 200** in the WSL engine |
 | Real migration | Docker Desktop → Engine-in-WSL2 performed live; both engines ran in parallel during the overlap |
 | Bugs the live runs caught | Rust dummy-binary mtime trap (silent stale binary — exit 0, no server) and the cache-mount-does-not-persist trap; both fixed in the templates |
 
-## Self-verification
+## Self-verification (mechanism smoke vs. timing vs. cross-machine CI)
 
 ```bash
 ./setup/verify.sh
 ```
 
-1. Builds a small image twice and reports the speedup (layer cache hit).
-2. Pushes cache to a throwaway local registry, then rebuilds from a *fresh* BuildKit
-   builder pulling `cache-from` from that registry — proving cross-builder (local ⇄ CI)
-   cache reuse works on your machine.
+`setup/verify.sh` separates three distinct checks:
+1. **Functional local cache + output correctness:** builds a disposable fixture twice, checks step-specific `CACHED` status on the target step (avoiding false positives from unrelated cached steps), and verifies container output matches the run marker.
+2. **Timing characterization (non-fatal):** pre-pulls the pinned base image, runs repeated warm builds (`--runs N`, default `3`), and reports `cold`, `warm_min`, `warm_median`, `warm_max`, and `spread`. Noisy host timing warns without falsely failing functional cache verification.
+3. **Loopback registry round trip + negative control:** Builder A exports `--cache-to mode=max` to a throwaway `127.0.0.1` `registry:3`, a fresh **negative control** builder builds *without* `--cache-from` (must rebuild cold), and a fresh Builder B builds *with* `--cache-from` (must hit `CACHED` on the target step and produce identical output).
+
+**Scope boundary:** passing `setup/verify.sh` yields a **local mechanism PASS** on one machine. Before claiming an environment is production/CI cache-ready, qualify an authenticated remote registry and an independent two-host or CI runner handoff separately.
 
 For the RAM claim, measure your own host baseline before and after: check `VmmemWSL` /
 `VMMEM` idle RAM in Windows Task Manager (`Get-Process vmmem*`) and `wsl --status` with

@@ -141,15 +141,18 @@ Scaffolds a new project directory from `templates/<stack>/`, copies `templates/b
 
 ### `setup/verify.sh`
 
-Live smoke test and cache benchmark: builds a small Alpine test image cold and warm, then builds via builder A pushing `--cache-to mode=max` to a throwaway loopback registry and rebuilds from a fresh builder B via `--cache-from`.
+Live local verification (pulls pinned images if absent, builds disposable images, runs a temporary loopback `registry:3` and disposable Buildx builders, and removes only invocation-created objects on exit/interrupt): verifies functional step-specific cache hits + output correctness, characterizes cold vs repeated warm timing (non-fatal on noise), and runs a cross-builder loopback registry round trip against a no-import negative control (`LOCAL MECHANISM PASS`; remote registries and cross-machine CI runners require separate qualification).
 
 ```bash
-./setup/verify.sh [-h|--help]
+./setup/verify.sh [--runs <N>] [--skip-timing] [--builder <name>] [-h|--help]
 ```
 
-| Variable | Notes |
+| Flag / Variable | Notes |
 |---|---|
-| `KIT_VERIFY_PORT` | Throwaway loopback registry port (`1..65535`; defaults to a random free port). |
+| `--runs <N>` / `KIT_VERIFY_RUNS` | Warm timing iterations (`1..20`; default `3`). |
+| `--skip-timing` / `KIT_VERIFY_SKIP_TIMING=1` | Skip timing characterization (runs functional smoke + registry round trip only). |
+| `--builder <name>` / `KIT_VERIFY_BUILDER` | Optional pre-existing Buildx builder for Check 1/2 (never removed by cleanup). |
+| `KIT_VERIFY_PORT` | Throwaway loopback registry port (`1..65535`; defaults to a random port). |
 | `KIT_ALLOW_LINUX=1` | Allows running on non-WSL2 hosts (e.g., native Linux or macOS/Windows with Docker Desktop). |
 
 ### `setup/teardown.sh`

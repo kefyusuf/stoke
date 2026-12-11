@@ -141,15 +141,18 @@ Salt-okunur günlük sağlık raporu (asla değiştirmez, asla soru sormaz).
 
 ### `setup/verify.sh`
 
-Canlı duman testi ve cache benchmark'ı: küçük bir Alpine test imajını soğuk ve sıcak derler, ardından builder A ile tek kullanımlık loopback registry'ye `--cache-to mode=max` gönderip taze builder B ile `--cache-from` üzerinden yeniden derler.
+Canlı yerel doğrulama (yoksa sabitli imajları çeker, geçici imajlar derler, geçici loopback `registry:3` ve Buildx builder'ları oluşturur ve çıkışta/kesintide yalnızca kendi oluşturduğu nesneleri temizler): adım-bazlı cache isabeti + çıktı doğruluğunu kontrol eder, soğuk vs tekrarlı sıcak süreleri ölçer (gürültüde ölümcül değildir) ve içe aktarmasız negatif kontrol ile loopback registry döngüsünü doğrular (`LOCAL MECHANISM PASS`; uzak registry'ler ve makineler-arası CI runner'ları ayrıca doğrulanmalıdır).
 
 ```bash
-./setup/verify.sh [-h|--help]
+./setup/verify.sh [--runs <N>] [--skip-timing] [--builder <name>] [-h|--help]
 ```
 
-| Değişken | Notlar |
+| Bayrak / Değişken | Notlar |
 |---|---|
-| `KIT_VERIFY_PORT` | Tek kullanımlık loopback registry portu (`1..65535`; varsayılan rastgele boş port). |
+| `--runs <N>` / `KIT_VERIFY_RUNS` | Sıcak zamanlama yineleme sayısı (`1..20`; varsayılan `3`). |
+| `--skip-timing` / `KIT_VERIFY_SKIP_TIMING=1` | Zamanlama karakterizasyonunu atlar (yalnızca işlevsel duman testi + registry döngüsü). |
+| `--builder <name>` / `KIT_VERIFY_BUILDER` | Kontrol 1/2 için mevcut Buildx builder adı (temizlik tarafından asla silinmez). |
+| `KIT_VERIFY_PORT` | Tek kullanımlık loopback registry portu (`1..65535`; varsayılan rastgele port). |
 | `KIT_ALLOW_LINUX=1` | WSL2 dışı hostlarda (örn. native Linux veya Docker Desktop kurulu macOS/Windows) çalışmaya izin verir. |
 
 ### `setup/teardown.sh`

@@ -31,10 +31,10 @@ English README: [README.md](README.md)
 
 Tüm iddiaların kaynakları: [docs/evidence.tr.md](docs/evidence.tr.md)
 
-## Kanıt — kaydedilmiş çıktılar
+## Kanıt — kaydedilmiş çıktılar (tarihsel tek-makine ölçümü, 2026-11-04)
 
 <details>
-<summary>Gerçek bir verify.sh koşusunun çıktısı (WSL motoru, 2026-11-04)</summary>
+<summary>Tek makinede tarihsel verify.sh koşusu (WSL motoru, 2026-11-04; soğuk build base-imaj çekmeyi içeriyordu)</summary>
 
 ```text
   PASS  warm build: 1308 ms
@@ -45,6 +45,8 @@ Tüm iddiaların kaynakları: [docs/evidence.tr.md](docs/evidence.tr.md)
 
   ALL CHECKS PASSED - this machine is cache-ready.
 ```
+
+> Not: güncel `setup/verify.sh` base imajı önceden çeker, adım-bazlı işlevsel cache isabeti + çıktı doğrulamasını zamanlama karakterizasyonundan ayırır, içe aktarmasız negatif kontrol koşar ve `LOCAL MECHANISM PASS` raporlar (uzak registry ve makineler-arası CI ayrıca doğrulanmalıdır).
 </details>
 
 <details>
@@ -133,7 +135,7 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 | `./setup/doctor.sh` | Tek geçişlik salt-okunur sağlık raporu: daemon, buildx, context, systemd, Desktop CLI gölgesi, cache stack, mirror kaydı, disk |
 | `./setup/init-project.sh <stack> <ad>` | Proje iskeleti: stack şablonu + sarmalayıcılar + proje-özel `.env` (`rust \| go \| node-ts`) |
 | `./setup/windows-context.ps1` | Windows araçları için opt-in loopback köprüsü (`127.0.0.1:2375`); hosttaki/WSL'deki tüm işlemler için **kimlik doğrulamasız ve root eşdeğer** — gerekmedikçe WSL içi Docker veya IDE WSL Remote tercih et (`-Undo` geri alır) |
-| `./setup/verify.sh` | Benchmark: soğuk/cached build + registry cache döngüsü |
+| `./setup/verify.sh` | Canlı yerel kontrol: adım-bazlı cache duman testi, zamanlama karakterizasyonu (medyan/yayılım) ve negatif kontrollü loopback registry döngüsü |
 | `./setup/protect-distro.sh check` | Desktop paralel çalışırken CLI/soket sahibi kim? |
 | `./setup/teardown.sh --dry-run` | Tam kaldırmanın önizlemesi; uygulamak için flag'siz çalıştır |
 
