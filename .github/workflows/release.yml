@@ -1,18 +1,16 @@
-# Release pipeline - the modern keyless-norm path.
+# Release pipeline - exact-revision verified source archive with keyless provenance.
 #
 # On a `v*` tag push:
-#   1. builds the source tarball (git archive - deterministic content)
-#   2. writes a sha256 checksums file
-#   3. creates the GitHub Release with tarball + checksums as assets
-#   4. generates build-provenance ATTESTATIONS (in-toto, signed by GitHub's
-#      Sigstore-backed OIDC identity - no personal key to manage) for the
-#      tarball and the checksums, and uploads the .intoto.jsonl bundle as a
-#      release asset too (that is what Scorecard's Signed-Releases check
-#      looks for).
+#   1. verify job checks `main` ancestry, exact-commit green `ci-ok` check-run
+#      (reusing CI rather than duplicating matrix jobs), exec bits, syntax, and tests
+#   2. verifies tag-to-commit identity (`GITHUB_REF_NAME^{commit}` == `GITHUB_SHA`)
+#   3. builds deterministic `git archive` tarball + sha256sum and verifies checksum
+#   4. generates Sigstore-backed build-provenance attestations (`attestation.intoto.jsonl`)
+#   5. refuses to overwrite an already-published release, creates a `--draft`
+#      GitHub Release, and publishes atomically once all uploads succeed.
 #
-# Verify a release on your machine:
-#   gh release download v1.1.0 -p "*.tar.gz" -p "*.sha256" -p "*.intoto.jsonl"
-#   gh attestation verify stoke-1.1.0.tar.gz -R kefyusuf/stoke
+# Note: archive provenance proves exact tag-to-source integrity; full Windows/WSL2
+# runtime support must still be recorded per docs/releasing.md before tagging.
 name: release
 
 on:
@@ -31,6 +29,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      checks: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,6 +49,19 @@ jobs:
           for f in setup/*.sh setup/lib/*.sh templates/build.sh; do bash -n "$f"; done
           bash tests/run-tests.sh
 
+      - name: Verify exact tag commit passed required CI (ci-ok)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ok_count="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?check_name=ci-ok&per_page=100" \
+            --jq '[.check_runs[] | select(.name == "ci-ok" and .status == "completed" and .conclusion == "success")] | length')"
+          echo "Exact-commit ci-ok passing check-runs on ${GITHUB_SHA}: ${ok_count}"
+          if [[ "${ok_count}" -lt 1 ]]; then
+            echo "::error::Tag commit ${GITHUB_SHA} does not have a completed green ci-ok check-run. Refusing to infer support from main ancestry alone."
+            exit 1
+          fi
+
   release:
     needs: [verify]
     runs-on: ubuntu-latest
@@ -62,15 +74,22 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Build source tarball + checksums
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
+          TAG_COMMIT="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
+          if [[ "${TAG_COMMIT}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} resolves to ${TAG_COMMIT}, expected ${GITHUB_SHA}"
+            exit 1
+          fi
           git archive --format=tar.gz --prefix="stoke-${VERSION}/" \
             -o "stoke-${VERSION}.tar.gz" "${GITHUB_REF_NAME}"
           sha256sum "stoke-${VERSION}.tar.gz" > "stoke-${VERSION}.tar.gz.sha256"
+          sha256sum -c "stoke-${VERSION}.tar.gz.sha256"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -87,6 +106,15 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
+          if gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft >/dev/null 2>&1; then
+            is_draft="$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)"
+            if [[ "${is_draft}" != "true" ]]; then
+              echo "::error::Release ${GITHUB_REF_NAME} is already published; refusing to overwrite."
+              exit 1
+            fi
+            echo "Cleaning up incomplete draft release ${GITHUB_REF_NAME} before recreating..."
+            gh release delete "${GITHUB_REF_NAME}" --yes
+          fi
           cp "$BUNDLE" attestation.intoto.jsonl
           gh release create "${GITHUB_REF_NAME}" \
             --draft \

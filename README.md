@@ -146,7 +146,7 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 
 ## Security & Quality Guarantees
 
-- **Supply-chain integrity:** Docker APT signing key fingerprint verification (`setup-engine.sh`), fail-closed per-arch SHA-256 tarball verification (`setup-nerdctl.sh`), digest-pinned container images (`@sha256:...`), commit-SHA-pinned GitHub Actions, and keyless Sigstore OIDC build-provenance attestations (`gh attestation verify`, see [SECURITY.md](SECURITY.md) & [docs/releasing.md](docs/releasing.md)).
+- **Supply-chain integrity & revision-bound releases:** Docker APT signing key fingerprint verification (`setup-engine.sh`), fail-closed per-arch SHA-256 tarball verification (`setup-nerdctl.sh`), digest-pinned container images (`@sha256:...`), commit-SHA-pinned GitHub Actions, and exact-commit CI-gated releases with keyless Sigstore OIDC archive provenance (`gh attestation verify`; see [SECURITY.md](SECURITY.md) & [docs/releasing.md](docs/releasing.md) for runtime support matrix checks).
 - **Hardened runtime templates & cache stack:** Non-root numeric `USER` (`1000:1000` / `65534:65534`), graceful `SIGTERM`/`SIGINT` shutdown, `/healthz` probes, HTTP timeouts, CIS-hardened Compose defaults (`read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, resource & log caps), and `registry:3` with garbage collection + read-only proxy mirror.
 - **Automated verification in CI:** 19 Bash contract suites + Pester v5 PowerShell unit tests (`tests/powershell/`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, real prod/dev template HTTP smoke tests, and nightly real-WSL2 E2E on `Ubuntu-22.04` and `Ubuntu-24.04`.
 
