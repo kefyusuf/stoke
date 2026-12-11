@@ -33,6 +33,11 @@ t "go main.go routes GET /{\$}" assert_contains "$go_main" 'GET /{$}'
 t "go main.go routes GET /healthz" assert_contains "$go_main" 'GET /healthz'
 t "go main.go sets X-Content-Type-Options: nosniff" assert_contains "$go_main" "X-Content-Type-Options"
 t "go main.go validates PORT" assert_contains "$go_main" "Atoi"
+t "go main_test.go exists" test -f "$TPL/go/main_test.go"
+go_test_exists_and_fuzz() {
+  [[ -f "$TPL/go/main_test.go" ]] && grep -qE 'func FuzzParsePort\(f \*testing\.F\)' "$TPL/go/main_test.go"
+}
+t "go main_test.go defines native Go fuzz test FuzzParsePort" go_test_exists_and_fuzz
 
 no_go_target_ignore() { ! grep -q '^target/' "$TPL/go/.dockerignore"; }
 t "go .dockerignore removes copy-pasted target/" no_go_target_ignore
@@ -59,7 +64,10 @@ t "node-ts Dockerfile uses numeric USER 1000:1000" assert_contains "$nts_df" "US
 no_user_node() { ! grep -qE '^USER node([[:space:]]|$)' "$TPL/node-ts/Dockerfile"; }
 t "node-ts Dockerfile drops symbolic USER node" no_user_node
 t "node-ts prod inherits clean runtime stage" assert_contains "$nts_df" "FROM runtime AS prod"
-t "node-ts Dockerfile cleans /root/.npm cache" assert_contains "$nts_df" "/root/.npm"
+t "node-ts Dockerfile verifies pnpm tarball with sha256sum -c" assert_contains "$nts_df" "sha256sum -c"
+t "node-ts Dockerfile declares 64-hex PNPM_SHA256" bash -c 'grep -qE "^ARG PNPM_SHA256=[0-9a-f]{64}$" "$1"' _ "$TPL/node-ts/Dockerfile"
+no_npm_install() { ! grep -qE '(^|[^[:alnum:]_])npm install' "$TPL/node-ts/Dockerfile"; }
+t "node-ts Dockerfile drops unpinned npm install" no_npm_install
 t "node-ts HEALTHCHECK probes /healthz" assert_contains "$nts_df" "/healthz"
 
 t "node-ts sets headersTimeout" assert_contains "$nts_ts" "headersTimeout"

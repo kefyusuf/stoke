@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -13,16 +14,23 @@ import (
 	"time"
 )
 
-func resolvePort() string {
-	raw := os.Getenv("PORT")
+func parsePort(raw string) (string, error) {
 	if raw == "" {
-		return "3000"
+		return "3000", nil
 	}
 	n, err := strconv.Atoi(raw)
 	if err != nil || n < 1 || n > 65535 {
-		log.Fatalf("invalid PORT %q: must be an integer 1..65535", raw)
+		return "", fmt.Errorf("invalid PORT %q: must be an integer 1..65535", raw)
 	}
-	return strconv.Itoa(n)
+	return strconv.Itoa(n), nil
+}
+
+func resolvePort() string {
+	port, err := parsePort(os.Getenv("PORT"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	return port
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
