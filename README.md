@@ -17,7 +17,7 @@ Türkçe README: [README.tr.md](README.tr.md)
 > the first change, and `setup/teardown.sh` reverses Docker Engine, `cache-stack`,
 > and the Windows bridge in ownership-aware order (while `/var/lib/docker`,
 > `.wslconfig`, Windows WSL features/distros, and `setup-nerdctl.sh` stay opt-in or
-> manual). (`verify.sh` is a live benchmark — it builds and times real images by design.)
+> manual). (`verify.sh` is a live local verification script — it pulls/builds disposable images, runs a temporary loopback registry & builders, and removes only its own objects on exit/interrupt.)
 
 ## Why
 
@@ -113,18 +113,19 @@ Prerequisites: Windows 10 21H2+ or Windows 11, admin PowerShell, ~10 GB disk.
    ./setup/init-project.sh rust myapp    # stacks: rust | go | node-ts
    cd myapp && ./build.sh                # CACHE_REF already in .env
    ./build.sh -- --target prod           # pass extra buildx args after '--' (build.ps1: -ExtraArgs '--target','prod')
+   CACHE_MODE=ro CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ./build.sh # read-only shared CI cache
    ```
    or copy `templates/Dockerfile` + `templates/build.sh` manually.
 5. **Prove it works**:
    ```bash
-   ./setup/verify.sh      # checks the toolchain, times cold vs cached build, tests the registry cache round-trip
+   ./setup/verify.sh      # step-specific cache smoke, median/spread timing stats, and negative-controlled loopback registry round trip
    ```
 6. **Want out later?** The kit undoes itself:
    ```bash
    ./setup/teardown.sh --dry-run   # preview the reversal, change nothing
    ./setup/teardown.sh             # containers -> context -> services -> group -> packages -> repo files
    ```
-   `/var/lib/docker` and `.wslconfig` are only touched with explicit
+   Pre-existing, externally modified, and unknown system resources are preserved by default (`--force-legacy` for pre-ownership installs); `/var/lib/docker` and `.wslconfig` are only touched with explicit
    `--purge-data` / `--restore-wslconfig`.
 
 For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates are in [`ci/`](ci/).
@@ -146,9 +147,9 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 
 ## Security & Quality Guarantees
 
-- **Supply-chain integrity & revision-bound releases:** Docker APT signing key fingerprint verification (`setup-engine.sh`), fail-closed per-arch SHA-256 tarball verification (`setup-nerdctl.sh`), digest-pinned container images (`@sha256:...`), commit-SHA-pinned GitHub Actions, and exact-commit CI-gated releases with keyless Sigstore OIDC archive provenance (`gh attestation verify`; see [SECURITY.md](SECURITY.md) & [docs/releasing.md](docs/releasing.md) for runtime support matrix checks).
+- **Supply-chain integrity & revision-bound releases:** Docker APT signing key fingerprint verification (`setup-engine.sh`), fail-closed per-arch SHA-256 tarball verification (`setup-nerdctl.sh`), SHA-256-verified `pnpm@9.15.0` tarball (`templates/node-ts/Dockerfile`), digest-pinned container images (`@sha256:...`), commit-SHA-pinned GitHub Actions, and exact-commit CI-gated releases with keyless Sigstore OIDC archive provenance (`gh attestation verify`; see [SECURITY.md](SECURITY.md) & [docs/releasing.md](docs/releasing.md) for runtime support matrix checks).
 - **Hardened runtime templates & cache stack:** Non-root numeric `USER` (`1000:1000` / `65534:65534`), graceful `SIGTERM`/`SIGINT` shutdown, `/healthz` probes, HTTP timeouts, CIS-hardened Compose defaults (`read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, resource & log caps), and `registry:3` with garbage collection + read-only proxy mirror.
-- **Automated verification in CI:** 19 Bash contract suites + Pester v5 PowerShell unit tests (`tests/powershell/`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, real prod/dev template HTTP smoke tests, and nightly real-WSL2 E2E on `Ubuntu-22.04` and `Ubuntu-24.04`.
+- **Automated verification in CI:** 19 Bash contract suites + Pester v5 PowerShell unit tests (`tests/powershell/`), `go test` (`TestParsePort` + native Go fuzz test `FuzzParsePort`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, real prod/dev template HTTP smoke tests, and nightly real-WSL2 E2E on `Ubuntu-22.04` and `Ubuntu-24.04`.
 
 ## Repo map
 
@@ -160,16 +161,16 @@ For CI, wire the same `CACHE_REF` into your pipeline — ready-made templates ar
 | `setup/setup-engine.sh` | WSL-side Docker Engine + buildx + compose install (reuses an existing engine; records per-resource ownership & mutation progress) |
 | `setup/setup-nerdctl.sh` | Optional lighter variant: containerd + nerdctl |
 | `setup/protect-distro.sh` | Guard against Docker Desktop CLI/socket shadowing (`check` and `fix`) |
-| `setup/verify.sh` | Smoke test + cache benchmark (first vs second build) |
+| `setup/verify.sh` | Live local verification: step-specific cache smoke, timing stats (median/spread), and negative-controlled loopback registry round trip |
 | `setup/doctor.sh` | Daily read-only health report (FAIL/WARN/INFO lines) |
 | `setup/init-project.sh` | Project scaffolder: stack template + wrappers + project-scoped `.env` |
 | `setup/windows-context.ps1` | Opt-in Windows-side access via unauthenticated loopback TCP (`127.0.0.1:2375`, root-equivalent for local processes; `-Undo` reverses) |
 | `setup/teardown.sh` | Reverses kit mutations in safe order; preserves pre-existing, externally modified, and unknown resources by default (`--force-legacy` for legacy installs; data/config deletes opt-in) |
 | `cache-stack/` | `registry:3` (digest-pinned, read-only hardened, GC-enabled) + pull-through mirror (`127.0.0.1` only) |
-| `templates/` | Generic multi-stage Dockerfile + cache-aware build wrappers |
-| `templates/node-ts/` | Runnable Node 26 + TypeScript 7 sample: prod + dev targets, `/pnpm/store` cache mount, `/healthz`, graceful shutdown, `USER 1000:1000`, CIS-hardened compose |
+| `templates/` | Generic multi-stage Dockerfile + cache-aware build wrappers (`CACHE_MODE=rw\|ro\|off`, split `CACHE_FROM_REF`/`CACHE_TO_REF`, `--build-arg`/`--secret` trace redaction) |
+| `templates/node-ts/` | Runnable Node 26 + TypeScript 7 sample: prod + dev targets, SHA-256-verified `pnpm@9.15.0` tarball, `/pnpm/store` cache mount, `/healthz`, graceful shutdown, `USER 1000:1000`, CIS-hardened compose |
 | `templates/rust/` | Runnable Rust sample: dummy-crate deps layer, `sharing=locked` cargo registry/git mounts, musl static binary, `ctrlc` graceful shutdown, `/healthz`, `USER 65534:65534`, CIS-hardened compose |
-| `templates/go/` | Runnable Go sample: `deps`-layer module cache + `GOCACHE` mount, `TARGETOS`/`TARGETARCH`, `scratch` prod image, `/healthz`, graceful shutdown, `USER 65534:65534`, CIS-hardened compose |
+| `templates/go/` | Runnable Go sample: `deps`-layer module cache + `GOCACHE` mount, `TARGETOS`/`TARGETARCH`, `scratch` prod image, `/healthz`, graceful shutdown, `main_test.go` (`TestParsePort` + `FuzzParsePort`), `USER 65534:65534`, CIS-hardened compose |
 | `ci/` | GitHub Actions (registry & gha cache) and GitLab CI templates |
 | `tests/` | 19 Bash contract suites + Pester v5 PowerShell suite (`tests/powershell/`) covering guards, dry-run, consent, ownership, teardown, cache-policy, templates, workflows, docs, and governance |
 | `docs/` | Evidence, CLI/env reference, deep-dive guides, FAQ |

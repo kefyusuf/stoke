@@ -11,13 +11,15 @@ module that already has `go.mod`).
 | `Dockerfile` | `base → deps → dev/build → prod` — `go mod download && go mod verify` writes modules into the `deps` image layer (exported by `--cache-to mode=max`), `GOCACHE` uses a BuildKit cache mount, `TARGETOS`/`TARGETARCH` cross-arch support, `CGO_ENABLED=0`, `scratch` prod stage, `USER 65534:65534` |
 | `docker-compose.yml` | `dev` with bind mount + persisted mod/build cache volumes; `prod` under a profile |
 | `.dockerignore` | Keeps caches, `.git`, and secrets out of the context |
-| `go.mod`, `main.go` | Minimal runnable sample (std-only HTTP with server timeouts, `/healthz`, `SIGTERM`/`SIGINT` graceful shutdown) — replace with your real code |
+| `go.mod`, `main.go`, `main_test.go` | Minimal runnable sample (std-only HTTP with server timeouts, `/healthz`, `SIGTERM`/`SIGINT` graceful shutdown) plus `TestParsePort` unit tests and native Go fuzz test `FuzzParsePort` — replace with your real code |
 
 ## Local use (inside WSL, repo on ext4)
 
 ```bash
 docker compose up dev                   # go run on 127.0.0.1:3000
 docker compose --profile prod up prod   # scratch binary on 127.0.0.1:3001
+go test -v ./...                        # unit tests + FuzzParsePort seed corpus
+go test -fuzz=FuzzParsePort -fuzztime=5s .
 ```
 
 ## Shared cache (local ⇄ CI)
