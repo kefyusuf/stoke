@@ -1,7 +1,14 @@
 # GitHub Actions — platform-independent shared cache (registry backend).
 #
 # The cache ref lives in GHCR next to your image, so local builds and CI share
-# the SAME ref: set CACHE_REF to the same value in templates/build.sh locally.
+# the SAME ref: locally, consume it read-only via:
+#   CACHE_MODE=ro CACHE_FROM_REF=ghcr.io/<owner>/<repo>:buildcache ./build.sh
+# (or omit CACHE_MODE=ro to keep local writes on 127.0.0.1:5000 while importing remote).
+#
+# Concurrent default-branch writers: this template does not serialize pushes
+# to the default branch; add workflow-level `concurrency:` with
+# `cancel-in-progress: false` if your repo merges rapidly to avoid last-writer-wins
+# cache churn, and suffix tags by arch/target when building multi-arch matrices.
 #
 # Two split jobs (least-privilege permissions):
 #   * build-pr   -> `packages: read` only; logs in ONLY for same-repo PRs to

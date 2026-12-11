@@ -26,12 +26,20 @@ layer is reused — *if the cache is reachable*. This kit makes it reachable in 
    box, a CI runner, a teammate — warms or reuses the same cache. (`127.0.0.1:5000` is
    loopback-only for local testing on this machine; use GHCR/GitLab/Harbor for CI.)
 
-`templates/build.sh` wraps this in one command:
+`templates/build.sh` wraps this in one command (with explicit read/write modes):
 
 ```bash
-CACHE_REF=127.0.0.1:5000/myapp:buildcache ./build.sh                                   # local registry
-CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 ./build.sh # CI-shared
+./build.sh                                                              # local rw (CACHE_REF from .env)
+CACHE_MODE=ro CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ./build.sh    # read remote CI cache only (never exports)
+CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ./build.sh                  # import remote CI cache, export to local CACHE_REF
+CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 ./build.sh # push image + export cache
 ```
+
+- **`CACHE_MODE` (`rw` | `ro` | `off`):** `rw` (default) imports and exports `mode=max`; `ro` emits `--cache-from` only and never writes `--cache-to`; `off` omits both registry cache flags.
+- **`CACHE_FROM_REF` / `CACHE_TO_REF`:** Separate import and export refs. `CACHE_TO_REF` defaults to `CACHE_REF` (never inherits `CACHE_FROM_REF`), so setting `CACHE_FROM_REF` alone never writes back to a shared remote ref.
+- **`PUSH` (`0` | `1`) vs cache export:** `PUSH` controls only `--load` vs `--push` for the built image; `CACHE_MODE=ro` with `PUSH=1 IMAGE=...` still pushes the image without exporting cache.
+- **Missing remote cache:** If the imported ref does not exist or is unreachable, BuildKit logs a warning and builds cold without failing the build.
+- **Trace redaction:** Values passed via `--build-arg` and `--secret` are forwarded verbatim to `docker buildx`, while the printed `+ docker buildx ...` command trace redacts their values.
 
 Equivalent raw command:
 
@@ -113,19 +121,21 @@ The kit's policy — **one trusted writer per shared ref**:
 
 | Context | Reads (`cache-from`) | Writes (`cache-to`) |
 |---|---|---|
-| Local dev (`build.sh` / `build.ps1`) | yes (local or shared ref) | yes — to your local `127.0.0.1:5000` ref (avoid overwriting CI's shared remote tag from laptops) |
-| CI, default branch | yes | **yes — sole shared-ref writer in teams** |
+| Local dev (`CACHE_MODE=ro`) | yes (shared remote or local ref) | **no** (safe local consumption of CI cache) |
+| Local dev (`CACHE_MODE=rw`, default) | yes (`CACHE_FROM_REF` or `CACHE_REF`) | yes — to local `127.0.0.1:5000` `CACHE_TO_REF`/`CACHE_REF` (never inherits `CACHE_FROM_REF`) |
+| CI, default branch | yes | **yes — primary shared-ref writer** |
 | CI, pull request / merge request | yes | **no** (registry backend) |
 
-- **Writer contention & multi-arch (`amd64` vs. `arm64`):** Writing the exact same mutable `:buildcache` tag from both developer laptops and CI `main` creates last-writer-wins churn, and mixing architectures on one tag overwrites the other arch's layers. Keep laptop `build.sh` writes pointed at local `127.0.0.1:5000` (with an optional `--cache-from` pointing at the read-only CI ref), let the CI default branch be the sole writer to the remote `:buildcache` ref, and suffix tags by arch (`:buildcache-amd64`, `:buildcache-arm64`) when building multi-arch images.
-- `ci/github-actions.yml` and `ci/gitlab-ci.yml` implement this literally: the
+- **Writer contention, concurrency, & multi-arch/target scoping:** Writing the exact same mutable `:buildcache` tag from both developer laptops and CI `main` creates last-writer-wins churn, and mixing architectures or targets (`dev` vs `prod`) on one tag overwrites layers. Use `CACHE_MODE=ro CACHE_FROM_REF=...` (or split `CACHE_FROM_REF` with local `CACHE_TO_REF`) from laptops, keep CI's default branch as the remote writer, and suffix cache tags by arch/target (`:buildcache-amd64`, `:buildcache-arm64`, `:buildcache-prod`). Note: the shipped CI templates do **not** serialize concurrent default-branch runs out of the box — add GitHub workflow `concurrency:` (`cancel-in-progress: false`) or GitLab `resource_group` if rapid merges require serialized cache publication.
+- `ci/github-actions.yml` and `ci/gitlab-ci.yml` implement the PR/MR read-only guard literally: the
   PR/MR job imports only; the default-branch job refreshes `:buildcache`. A broken
   or hostile PR can never poison the shared cache.
 - Fork PRs additionally cannot even *read* a private GHCR cache manifest (their
   `GITHUB_TOKEN` is read-only and scoped to the fork) — they build cold.
-- The wrappers always export (`mode=max`): they are **trusted-local tools**. Run
+- In default `rw` mode the wrappers export (`mode=max`): they are **trusted-local tools**. Run
   them only on checkouts you trust; never hand shared-ref write credentials to
-  untrusted code.
+  untrusted code. Any remote-registry qualification should be run as a separately authorized
+  disposable test against a throwaway tag, leaving shared production cache tags and credentials untouched.
 
 ### GitHub-native cache (`type=gha`) is different
 
