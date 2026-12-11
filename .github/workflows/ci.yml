@@ -78,6 +78,9 @@ jobs:
       - name: bash -n (syntax, including tests)
         run: for f in setup/*.sh setup/lib/*.sh templates/build.sh tests/*.sh; do bash -n "$f"; done
 
+      - name: go test (Go template unit + fuzz seed corpus)
+        run: cd templates/go && go test -v ./...
+
       - name: hadolint (Dockerfiles)
         run: |
           docker run --rm -v "$PWD:/wk" -w /wk \

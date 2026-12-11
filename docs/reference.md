@@ -77,7 +77,7 @@ Opt-in bridge that exposes the WSL2 Docker Engine to Windows-native tools (`dock
 
 ### `setup/setup-engine.sh`
 
-Installs Docker Engine CE, `docker-buildx-plugin`, and `docker-compose-plugin` inside Ubuntu/Debian WSL2 using Docker's official APT repository (signing key verified by exact fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`), enables `systemd` in `/etc/wsl.conf` if needed, adds the user to the `docker` group, and atomically records pre-existing resources in `/var/lib/stoke/ownership.env` so `teardown.sh` only removes what this script installed.
+Installs Docker Engine CE, `docker-buildx-plugin`, and `docker-compose-plugin` inside Ubuntu/Debian WSL2 using Docker's official APT repository (signing key verified by exact fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`), enables `systemd` in `/etc/wsl.conf` if needed, adds the user to the `docker` group, and atomically records pre-existing per-resource state plus mutation progress (`SETUP_STATE=in_progress|partial|completed`, `MUTATED_*`, and APT file SHA-256 digests) in `/var/lib/stoke/ownership.env` so `teardown.sh` reverses only what this script actually created (including partial-install recovery).
 
 ```bash
 ./setup/setup-engine.sh [--dry-run] [--yes] [-h|--help]
@@ -141,35 +141,39 @@ Scaffolds a new project directory from `templates/<stack>/`, copies `templates/b
 
 ### `setup/verify.sh`
 
-Live smoke test and cache benchmark: builds a small Alpine test image cold and warm, then builds via builder A pushing `--cache-to mode=max` to a throwaway loopback registry and rebuilds from a fresh builder B via `--cache-from`.
+Live local verification (pulls pinned images if absent, builds disposable images, runs a temporary loopback `registry:3` and disposable Buildx builders, and removes only invocation-created objects on exit/interrupt): verifies functional step-specific cache hits + output correctness, characterizes cold vs repeated warm timing (non-fatal on noise), and runs a cross-builder loopback registry round trip against a no-import negative control (`LOCAL MECHANISM PASS`; remote registries and cross-machine CI runners require separate qualification).
 
 ```bash
-./setup/verify.sh [-h|--help]
+./setup/verify.sh [--runs <N>] [--skip-timing] [--builder <name>] [-h|--help]
 ```
 
-| Variable | Notes |
+| Flag / Variable | Notes |
 |---|---|
-| `KIT_VERIFY_PORT` | Throwaway loopback registry port (`1..65535`; defaults to a random free port). |
+| `--runs <N>` / `KIT_VERIFY_RUNS` | Warm timing iterations (`1..20`; default `3`). |
+| `--skip-timing` / `KIT_VERIFY_SKIP_TIMING=1` | Skip timing characterization (runs functional smoke + registry round trip only). |
+| `--builder <name>` / `KIT_VERIFY_BUILDER` | Optional pre-existing Buildx builder for Check 1/2 (never removed by cleanup). |
+| `KIT_VERIFY_PORT` | Throwaway loopback registry port (`1..65535`; defaults to a random port). |
 | `KIT_ALLOW_LINUX=1` | Allows running on non-WSL2 hosts (e.g., native Linux or macOS/Windows with Docker Desktop). |
 
 ### `setup/teardown.sh`
 
-Reverses everything installed by `setup-engine.sh` and `windows-context.ps1` in reverse-safe order, respecting `/var/lib/stoke/ownership.env` so pre-existing Docker installations are left intact.
+Reverses what `setup-engine.sh` and `windows-context.ps1` installed in reverse-safe order, respecting `/var/lib/stoke/ownership.env` (v1/v2) per resource (including partial installs). Unknown/missing ownership preserves system packages, groups, and services by default (cleaning only kit-namespaced resources) unless `--force-legacy` is passed; externally modified APT files are preserved; failed mandatory reversals retain the manifest for recovery and exit `1` without claiming completion.
 
 ```bash
-./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [-h|--help]
+./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [--force-legacy] [-h|--help]
 ```
 
 | Flag | Default | Effect |
 |---|---|---|
 | `--purge-data` | off | Also deletes Docker data root (`/var/lib/docker`). Without this flag, image/volume data is preserved. |
 | `--restore-wslconfig` | off | Restores the newest `%USERPROFILE%\.wslconfig.bak.*` backup created by `setup-wsl.ps1`. |
+| `--force-legacy` | off | Opts in to full package/group/service reversal when `/var/lib/stoke/ownership.env` is absent or corrupt. |
 
 ---
 
 ## Build Wrappers (`templates/build.sh` & `templates/build.ps1`)
 
-Both wrappers inject `--cache-from type=registry,ref=$CACHE_REF` and `--cache-to type=registry,ref=$CACHE_REF,mode=max` into `docker buildx build`.
+Both wrappers configure BuildKit registry caching via `CACHE_MODE` (`rw` | `ro` | `off`), `CACHE_FROM_REF`, and `CACHE_TO_REF`, independently of image `PUSH` (`0` = `--load`, `1` = `--push`). Printed `+ docker buildx ...` command traces redact `--build-arg` and `--secret` values while forwarding all arguments verbatim to `docker buildx`.
 
 **Configuration precedence**
 - `build.sh`: `explicit environment variable` > `.env` (allowlisted keys only, literal values, never `eval`'d) > `defaults`.
@@ -178,8 +182,11 @@ Both wrappers inject `--cache-from type=registry,ref=$CACHE_REF` and `--cache-to
 | Key / Env Var | PS1 Parameter | Default | Validation / Notes |
 |---|---|---|---|
 | `CACHE_REF` | `-CacheRef` | `127.0.0.1:5000/<dir>:buildcache` | Lowercased sanitized dir slug; no commas or whitespace (embedded in BuildKit comma-separated CSV flags). |
+| `CACHE_MODE` | `-CacheMode` | `rw` | `rw` (import + export `mode=max`), `ro` (import-only; rejects `CACHE_TO_REF`), or `off` (no cache flags; rejects `CACHE_FROM_REF`/`CACHE_TO_REF`). |
+| `CACHE_FROM_REF` | `-CacheFromRef` | `CACHE_REF` | Optional import ref override (`rw`/`ro`); same plain OCI ref validation. |
+| `CACHE_TO_REF` | `-CacheToRef` | `CACHE_REF` | Optional export ref override (`rw` only; never inherits `CACHE_FROM_REF`). |
 | `IMAGE` | `-Image` | *(unset)* | Optional target image tag (`-t "$IMAGE"`). **Required when `PUSH=1`**. |
-| `PUSH` | `-Push` | `0` | Must be `0` or `1`. `1` adds `--push`; `0` adds `--load`. |
+| `PUSH` | `-Push` | `0` | Must be `0` or `1`. `1` adds `--push`; `0` adds `--load` (independent of `CACHE_MODE`). |
 | `DOCKERFILE` | `-Dockerfile` | `Dockerfile` | Must not start with `-`. |
 | `CONTEXT` | `-Context` | `.` | Must not start with `-`. |
 

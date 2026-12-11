@@ -77,7 +77,7 @@ WSL2 Docker Engine'i Windows-native araçlara (`docker.exe`, VS Code Docker pane
 
 ### `setup/setup-engine.sh`
 
-Ubuntu/Debian WSL2 içinde Docker'ın resmi APT deposundan Docker Engine CE, `docker-buildx-plugin` ve `docker-compose-plugin` kurar (imza anahtarı `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` parmak iziyle doğrulanır), gerekirse `/etc/wsl.conf` içinde `systemd` açar, kullanıcıyı `docker` grubuna ekler ve `teardown.sh`'in yalnızca kitin kurduklarını kaldırması için `/var/lib/stoke/ownership.env` dosyasını atomik olarak yazar.
+Ubuntu/Debian WSL2 içinde Docker'ın resmi APT deposundan Docker Engine CE, `docker-buildx-plugin` ve `docker-compose-plugin` kurar (imza anahtarı `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` parmak iziyle doğrulanır), gerekirse `/etc/wsl.conf` içinde `systemd` açar, kullanıcıyı `docker` grubuna ekler ve `teardown.sh`'in yalnızca kitin gerçekten oluşturduğu kaynakları (yarıda kalmış kurulum kurtarma dahil) geri alabilmesi için `/var/lib/stoke/ownership.env` dosyasına kaynak bazlı ön-durum ve ilerleme (`SETUP_STATE=in_progress|partial|completed`, `MUTATED_*`, APT SHA-256 özetleri) yazar.
 
 ```bash
 ./setup/setup-engine.sh [--dry-run] [--yes] [-h|--help]
@@ -141,35 +141,39 @@ Salt-okunur günlük sağlık raporu (asla değiştirmez, asla soru sormaz).
 
 ### `setup/verify.sh`
 
-Canlı duman testi ve cache benchmark'ı: küçük bir Alpine test imajını soğuk ve sıcak derler, ardından builder A ile tek kullanımlık loopback registry'ye `--cache-to mode=max` gönderip taze builder B ile `--cache-from` üzerinden yeniden derler.
+Canlı yerel doğrulama (yoksa sabitli imajları çeker, geçici imajlar derler, geçici loopback `registry:3` ve Buildx builder'ları oluşturur ve çıkışta/kesintide yalnızca kendi oluşturduğu nesneleri temizler): adım-bazlı cache isabeti + çıktı doğruluğunu kontrol eder, soğuk vs tekrarlı sıcak süreleri ölçer (gürültüde ölümcül değildir) ve içe aktarmasız negatif kontrol ile loopback registry döngüsünü doğrular (`LOCAL MECHANISM PASS`; uzak registry'ler ve makineler-arası CI runner'ları ayrıca doğrulanmalıdır).
 
 ```bash
-./setup/verify.sh [-h|--help]
+./setup/verify.sh [--runs <N>] [--skip-timing] [--builder <name>] [-h|--help]
 ```
 
-| Değişken | Notlar |
+| Bayrak / Değişken | Notlar |
 |---|---|
-| `KIT_VERIFY_PORT` | Tek kullanımlık loopback registry portu (`1..65535`; varsayılan rastgele boş port). |
+| `--runs <N>` / `KIT_VERIFY_RUNS` | Sıcak zamanlama yineleme sayısı (`1..20`; varsayılan `3`). |
+| `--skip-timing` / `KIT_VERIFY_SKIP_TIMING=1` | Zamanlama karakterizasyonunu atlar (yalnızca işlevsel duman testi + registry döngüsü). |
+| `--builder <name>` / `KIT_VERIFY_BUILDER` | Kontrol 1/2 için mevcut Buildx builder adı (temizlik tarafından asla silinmez). |
+| `KIT_VERIFY_PORT` | Tek kullanımlık loopback registry portu (`1..65535`; varsayılan rastgele port). |
 | `KIT_ALLOW_LINUX=1` | WSL2 dışı hostlarda (örn. native Linux veya Docker Desktop kurulu macOS/Windows) çalışmaya izin verir. |
 
 ### `setup/teardown.sh`
 
-`setup-engine.sh` ve `windows-context.ps1` tarafından yapılan tüm değişiklikleri ters güvenli sırayla geri alır; `/var/lib/stoke/ownership.env` kaydına bakarak kit öncesi mevcut Docker kurulumlarına dokunmaz.
+`setup-engine.sh` ve `windows-context.ps1` tarafından kurulanları `/var/lib/stoke/ownership.env` (v1/v2) kaydına göre kaynak bazında (yarıda kalmış kurulumlar dahil) ters güvenli sırayla geri alır. Sahiplik kaydı yoksa veya bozuksa sistem paketleri/grupları/servisleri varsayılan olarak korunur (`--force-legacy` verilmedikçe yalnızca kit-adlı kaynaklar temizlenir); dışarıdan değiştirilmiş APT dosyaları korunur; zorunlu bir geri alma adımı başarısız olursa kayıt kurtarma için saklanır, tamamlanma mesajı verilmez ve `exit 1` ile çıkar.
 
 ```bash
-./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [-h|--help]
+./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [--force-legacy] [-h|--help]
 ```
 
 | Bayrak | Varsayılan | Etkisi |
 |---|---|---|
 | `--purge-data` | kapalı | Docker veri kökünü (`/var/lib/docker`) de siler. Bu bayrak olmadan imaj/volume verileri korunur. |
 | `--restore-wslconfig` | kapalı | `setup-wsl.ps1` tarafından oluşturulan en yeni `%USERPROFILE%\.wslconfig.bak.*` yedeğini geri yükler. |
+| `--force-legacy` | kapalı | `/var/lib/stoke/ownership.env` yokken veya bozukken tam sistem paketi/grup/servis geri alımını açar. |
 
 ---
 
 ## Build Sarmalayıcıları (`templates/build.sh` ve `templates/build.ps1`)
 
-İki sarmalayıcı da `docker buildx build` komutuna `--cache-from type=registry,ref=$CACHE_REF` ve `--cache-to type=registry,ref=$CACHE_REF,mode=max` bayraklarını ekler.
+İki sarmalayıcı da BuildKit registry cache davranışını imaj `PUSH` (`0` = `--load`, `1` = `--push`) ayarından bağımsız olarak `CACHE_MODE` (`rw` | `ro` | `off`), `CACHE_FROM_REF` ve `CACHE_TO_REF` ile yönetir. Ekrana yazdırılan `+ docker buildx ...` izi `--build-arg` ve `--secret` değerlerini maskeler; `docker buildx`'e argümanlar ham haliyle iletilir.
 
 **Yapılandırma öncelik sırası**
 - `build.sh`: `açık ortam değişkeni` > `.env` (yalnızca izinli anahtarlar, literal değerler, asla `eval` edilmez) > `varsayılanlar`.
@@ -178,8 +182,11 @@ Canlı duman testi ve cache benchmark'ı: küçük bir Alpine test imajını so�
 | Anahtar / Ortam Değişkeni | PS1 Parametresi | Varsayılan | Doğrulama / Notlar |
 |---|---|---|---|
 | `CACHE_REF` | `-CacheRef` | `127.0.0.1:5000/<dizin>:buildcache` | Küçük harfe çevrilmiş ve arındırılmış dizin adı; virgül veya boşluk içeremez (BuildKit'in virgülle ayrılmış CSV seçeneklerine gömülür). |
+| `CACHE_MODE` | `-CacheMode` | `rw` | `rw` (import + `mode=max` export), `ro` (yalnızca import; `CACHE_TO_REF` ile yasak) veya `off` (cache bayrağı yok; `CACHE_FROM_REF`/`CACHE_TO_REF` ile yasak). |
+| `CACHE_FROM_REF` | `-CacheFromRef` | `CACHE_REF` | Opsiyonel okuma ref'i (`rw`/`ro`); aynı düz OCI ref doğrulaması. |
+| `CACHE_TO_REF` | `-CacheToRef` | `CACHE_REF` | Opsiyonel yazma ref'i (yalnızca `rw`; asla `CACHE_FROM_REF` miras almaz). |
 | `IMAGE` | `-Image` | *(tanımsız)* | Opsiyonel hedef imaj etiketi (`-t "$IMAGE"`). **`PUSH=1` iken zorunludur**. |
-| `PUSH` | `-Push` | `0` | `0` veya `1` olmalıdır. `1` `--push`, `0` `--load` ekler. |
+| `PUSH` | `-Push` | `0` | `0` veya `1` olmalıdır. `1` `--push`, `0` `--load` ekler (`CACHE_MODE` ile bağımsızdır). |
 | `DOCKERFILE` | `-Dockerfile` | `Dockerfile` | `-` ile başlayamaz. |
 | `CONTEXT` | `-Context` | `.` | `-` ile başlayamaz. |
 

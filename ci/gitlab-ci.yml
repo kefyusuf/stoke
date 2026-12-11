@@ -1,8 +1,14 @@
 # GitLab CI — registry cache via docker:dind, against the GitLab container registry.
 #
-# Local builds share the same ref: point CACHE_REF in templates/build.sh at
-# <registry>/<group>/<project>:buildcache and log in once locally.
+# Local builds consume the same ref safely in import-only mode:
+#   CACHE_MODE=ro CACHE_FROM_REF=<registry>/<group>/<project>:buildcache ./build.sh
+# (or leave local writes on 127.0.0.1:5000 while setting CACHE_FROM_REF to CI).
 # Requires a runner with the docker executor and privileged: true (for dind).
+#
+# Concurrent default-branch writers: this template does not serialize concurrent
+# default-branch pipelines; configure GitLab `resource_group` on
+# `build:default-branch` if rapid merges require serialized cache publication,
+# and suffix tags by arch/target for multi-arch matrices.
 #
 # Security / runner isolation:
 #   * privileged: true DinD on untrusted MRs should run only on ephemeral,

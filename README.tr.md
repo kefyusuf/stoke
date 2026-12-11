@@ -31,10 +31,10 @@ English README: [README.md](README.md)
 
 Tüm iddiaların kaynakları: [docs/evidence.tr.md](docs/evidence.tr.md)
 
-## Kanıt — kaydedilmiş çıktılar
+## Kanıt — kaydedilmiş çıktılar (tarihsel tek-makine ölçümü, 2026-11-04)
 
 <details>
-<summary>Gerçek bir verify.sh koşusunun çıktısı (WSL motoru, 2026-11-04)</summary>
+<summary>Tek makinede tarihsel verify.sh koşusu (WSL motoru, 2026-11-04; soğuk build base-imaj çekmeyi içeriyordu)</summary>
 
 ```text
   PASS  warm build: 1308 ms
@@ -45,6 +45,8 @@ Tüm iddiaların kaynakları: [docs/evidence.tr.md](docs/evidence.tr.md)
 
   ALL CHECKS PASSED - this machine is cache-ready.
 ```
+
+> Not: güncel `setup/verify.sh` base imajı önceden çeker, adım-bazlı işlevsel cache isabeti + çıktı doğrulamasını zamanlama karakterizasyonundan ayırır, içe aktarmasız negatif kontrol koşar ve `LOCAL MECHANISM PASS` raporlar (uzak registry ve makineler-arası CI ayrıca doğrulanmalıdır).
 </details>
 
 <details>
@@ -79,7 +81,7 @@ flowchart LR
     SRC --- DE
 ```
 
-Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>:buildcache` adresini kullanır (yalnızca bu makinede loopback; CI runner'ları `127.0.0.1`'e erişemez). **Yerel ⇄ CI** paylaşımı için `CACHE_REF`'i CI'nin erişebildiği bir HTTPS registry'ye (GHCR, GitLab Registry, Harbor vb.) yönlendir ve paylaşılan `:buildcache` tag'ine birincil yazıcı olarak CI ana dalını bırak (bkz. [docs/cache-guide.tr.md](docs/cache-guide.tr.md)). Aynı şekilde, paketteki registry mirror (`127.0.0.1:5001`) Docker Hub base image'larını **yalnızca bu host için** önbellekler; ekip genelinde paylaşım için TLS açık bir LAN sunucusu veya Harbor proxy cache gerekir ([docs/registry-mirror.tr.md](docs/registry-mirror.tr.md)).
+Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>:buildcache` adresini kullanır (yalnızca bu makinede loopback; CI runner'ları `127.0.0.1`'e erişemez). **Yerel ⇄ CI** paylaşımı için CI'nin erişebildiği HTTPS registry ref'ini `CACHE_MODE=ro CACHE_FROM_REF=<uzak-ref>` ile salt-okunur tüket (veya `CACHE_FROM_REF` ile uzaktan okuyup `CACHE_TO_REF`'i yerel `127.0.0.1:5000` üzerinde tut) ve paylaşılan `:buildcache` tag'ini CI ana dalının tazelemesini sağla (bkz. [docs/cache-guide.tr.md](docs/cache-guide.tr.md)). Aynı şekilde, paketteki registry mirror (`127.0.0.1:5001`) Docker Hub base image'larını **yalnızca bu host için** önbellekler; ekip genelinde paylaşım için TLS açık bir LAN sunucusu veya Harbor proxy cache gerekir ([docs/registry-mirror.tr.md](docs/registry-mirror.tr.md)).
 
 ## Hızlı Kurulum
 
@@ -133,7 +135,7 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 | `./setup/doctor.sh` | Tek geçişlik salt-okunur sağlık raporu: daemon, buildx, context, systemd, Desktop CLI gölgesi, cache stack, mirror kaydı, disk |
 | `./setup/init-project.sh <stack> <ad>` | Proje iskeleti: stack şablonu + sarmalayıcılar + proje-özel `.env` (`rust \| go \| node-ts`) |
 | `./setup/windows-context.ps1` | Windows araçları için opt-in loopback köprüsü (`127.0.0.1:2375`); hosttaki/WSL'deki tüm işlemler için **kimlik doğrulamasız ve root eşdeğer** — gerekmedikçe WSL içi Docker veya IDE WSL Remote tercih et (`-Undo` geri alır) |
-| `./setup/verify.sh` | Benchmark: soğuk/cached build + registry cache döngüsü |
+| `./setup/verify.sh` | Canlı yerel kontrol: adım-bazlı cache duman testi, zamanlama karakterizasyonu (medyan/yayılım) ve negatif kontrollü loopback registry döngüsü |
 | `./setup/protect-distro.sh check` | Desktop paralel çalışırken CLI/soket sahibi kim? |
 | `./setup/teardown.sh --dry-run` | Tam kaldırmanın önizlemesi; uygulamak için flag'siz çalıştır |
 
@@ -154,14 +156,14 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 | `setup/setup-wsl.ps1` | Windows tarafı: WSL2, distro, `.wslconfig` |
 | `setup/.wslconfig.template` | Yorumlu RAM/CPU/swap sınırları |
 | `setup/lib/common.sh` | Ortak bash yardımcıları: renkler, non-TTY uyumu, mutasyon politikası (`--dry-run` / `--yes`), WSL2 kontrolü |
-| `setup/setup-engine.sh` | WSL içi Docker Engine + buildx + compose kurulumu (mevcut motoru yeniden kullanır; sahiplik kaydı tutar) |
+| `setup/setup-engine.sh` | WSL içi Docker Engine + buildx + compose kurulumu (mevcut motoru yeniden kullanır; kaynak bazlı sahiplik ve mutasyon ilerlemesi tutar) |
 | `setup/setup-nerdctl.sh` | Opsiyonel daha hafif varyant: containerd + nerdctl |
 | `setup/protect-distro.sh` | Docker Desktop CLI/soket gölgelemesine karşı koruma (`check` ve `fix`) |
 | `setup/verify.sh` | Smoke test + cache benchmark (ilk ve ikinci build) |
 | `setup/doctor.sh` | Günlük salt-okunur sağlık raporu (FAIL/WARN/INFO satırları) |
 | `setup/init-project.sh` | Proje iskeletleyici: stack şablonu + sarmalayıcılar + proje-özel `.env` |
 | `setup/windows-context.ps1` | Kit motoruna opt-in Windows erişimi (kimlik doğrulamasız loopback TCP `127.0.0.1:2375`, yerel işlemler için root eşdeğer; `-Undo` geri alır) |
-| `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; sahiplik kaydı sayesinde önceden var olan kaynakları korur (veri/config silme kesinlikle opt-in) |
+| `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; önceden var olan, dışarıdan değişmiş ve sahipliği bilinmeyen kaynakları varsayılan olarak korur (eski kurulumlar için `--force-legacy`; veri/config silme opt-in) |
 | `cache-stack/` | `registry:3` (digest sabitli, read-only sertleştirilmiş, GC açık) + pull-through mirror (yalnızca `127.0.0.1`) |
 | `templates/` | Genel multi-stage Dockerfile + cache uyumlu build sarmalayıcıları |
 | `templates/node-ts/` | Çalışan Node 26 + TypeScript 7 örneği: prod + dev target'lar, `/pnpm/store` cache mount, `/healthz`, düzgün kapanma, `USER 1000:1000`, CIS sertleştirilmiş compose |
