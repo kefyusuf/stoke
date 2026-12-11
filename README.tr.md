@@ -79,7 +79,7 @@ flowchart LR
     SRC --- DE
 ```
 
-Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>:buildcache` adresini kullanır (yalnızca bu makinede loopback; CI runner'ları `127.0.0.1`'e erişemez). **Yerel ⇄ CI** paylaşımı için `CACHE_REF`'i CI'nin erişebildiği bir HTTPS registry'ye (GHCR, GitLab Registry, Harbor vb.) yönlendir ve paylaşılan `:buildcache` tag'ine birincil yazıcı olarak CI ana dalını bırak (bkz. [docs/cache-guide.tr.md](docs/cache-guide.tr.md)). Aynı şekilde, paketteki registry mirror (`127.0.0.1:5001`) Docker Hub base image'larını **yalnızca bu host için** önbellekler; ekip genelinde paylaşım için TLS açık bir LAN sunucusu veya Harbor proxy cache gerekir ([docs/registry-mirror.tr.md](docs/registry-mirror.tr.md)).
+Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>:buildcache` adresini kullanır (yalnızca bu makinede loopback; CI runner'ları `127.0.0.1`'e erişemez). **Yerel ⇄ CI** paylaşımı için CI'nin erişebildiği HTTPS registry ref'ini `CACHE_MODE=ro CACHE_FROM_REF=<uzak-ref>` ile salt-okunur tüket (veya `CACHE_FROM_REF` ile uzaktan okuyup `CACHE_TO_REF`'i yerel `127.0.0.1:5000` üzerinde tut) ve paylaşılan `:buildcache` tag'ini CI ana dalının tazelemesini sağla (bkz. [docs/cache-guide.tr.md](docs/cache-guide.tr.md)). Aynı şekilde, paketteki registry mirror (`127.0.0.1:5001`) Docker Hub base image'larını **yalnızca bu host için** önbellekler; ekip genelinde paylaşım için TLS açık bir LAN sunucusu veya Harbor proxy cache gerekir ([docs/registry-mirror.tr.md](docs/registry-mirror.tr.md)).
 
 ## Hızlı Kurulum
 

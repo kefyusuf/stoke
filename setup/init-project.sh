@@ -113,7 +113,10 @@ kit_run cp -r -- "$KIT_ROOT/templates/$stack/." "$target/"
 kit_run cp -- "$KIT_ROOT/templates/build.sh" "$KIT_ROOT/templates/build.ps1" "$target/"
 # Herestring (not a pipe) - dry-run's kit_run does not read stdin.
 kit_run tee -- "$target/.env" > /dev/null <<< "CACHE_REF=127.0.0.1:5000/$name:buildcache
-IMAGE=127.0.0.1:5000/$name:latest"
+IMAGE=127.0.0.1:5000/$name:latest
+# Consume a shared remote CI cache read-only locally (never writes to remote ref):
+# CACHE_MODE=ro
+# CACHE_FROM_REF=ghcr.io/org/$name:buildcache"
 kit_run chmod +x -- "$target/build.sh"
 
 if kit_is_dry_run; then

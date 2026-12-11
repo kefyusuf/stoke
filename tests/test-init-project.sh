@@ -64,6 +64,8 @@ t "cache wrapper copied (build.sh)" file_present "$work/myproj2/build.sh"
 t "windows twin copied (build.ps1)" file_present "$work/myproj2/build.ps1"
 t ".env has project-scoped CACHE_REF" file_contains "$work/myproj2/.env" "CACHE_REF=127.0.0.1:5000/myproj2:buildcache"
 t ".env IMAGE content" file_contains "$work/myproj2/.env" "IMAGE=127.0.0.1:5000/myproj2:latest"
+t ".env includes commented CACHE_MODE=ro hint" file_contains "$work/myproj2/.env" "# CACHE_MODE=ro"
+t ".env includes commented CACHE_FROM_REF hint" file_contains "$work/myproj2/.env" "# CACHE_FROM_REF="
 
 # --- refuses to clobber -------------------------------------------------------------------
 

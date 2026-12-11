@@ -79,7 +79,7 @@ flowchart LR
     SRC --- DE
 ```
 
-For local smoke tests, `./build.sh` defaults to `127.0.0.1:5000/<app>:buildcache` (loopback only on this machine — CI runners cannot reach `127.0.0.1`). For **local ⇄ CI** sharing, point `CACHE_REF` at a CI-reachable HTTPS registry (GHCR, GitLab Registry, Harbor, etc.) and let your CI default branch be the primary writer of the shared `:buildcache` tag (see [docs/cache-guide.md](docs/cache-guide.md)). Likewise, the bundled registry mirror (`127.0.0.1:5001`) caches Docker Hub base images for **this host only**; team-wide sharing requires a TLS-enabled LAN host or Harbor proxy cache ([docs/registry-mirror.md](docs/registry-mirror.md)).
+For local smoke tests, `./build.sh` defaults to `127.0.0.1:5000/<app>:buildcache` (loopback only on this machine — CI runners cannot reach `127.0.0.1`). For **local ⇄ CI** sharing, consume your CI-reachable HTTPS registry ref read-only with `CACHE_MODE=ro CACHE_FROM_REF=<remote-ref>` (or set `CACHE_FROM_REF` while keeping local `CACHE_TO_REF` on `127.0.0.1:5000`) and let your CI default branch refresh `:buildcache` (see [docs/cache-guide.md](docs/cache-guide.md)). Likewise, the bundled registry mirror (`127.0.0.1:5001`) caches Docker Hub base images for **this host only**; team-wide sharing requires a TLS-enabled LAN host or Harbor proxy cache ([docs/registry-mirror.md](docs/registry-mirror.md)).
 
 ## Quickstart
 
