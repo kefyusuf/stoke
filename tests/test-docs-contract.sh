@@ -149,4 +149,19 @@ for rm in "$REPO_ROOT/README.md" "$REPO_ROOT/README.tr.md"; do
   t "$rel warns on windows-context.ps1 loopback TCP risk" file_has_re "$rm" "windows-context\.ps1.*(unauthenticated|kimlik doğrulama|root-equivalent|root eşdeğer)"
 done
 
+# --- 5. Current-state sync guards (Issue #54) --------------------------------
+t "no stale 'npm install -g pnpm' in docs" docs_forbid "npm install -g pnpm"
+no_dup_fixed() {
+  local count
+  count="$(awk '/^## \[Unreleased\]/,/^## \[1\.1\.0\]/' "$REPO_ROOT/CHANGELOG.md" | grep -c '^### Fixed$' || true)"
+  [[ "$count" -le 1 ]]
+}
+t "CHANGELOG.md has no duplicate ### Fixed under [Unreleased]" no_dup_fixed
+t "templates/go/README.md documents main_test.go and FuzzParsePort" \
+  bash -c 'grep -qF "main_test.go" "$1" && grep -qF "FuzzParsePort" "$1"' _ "$REPO_ROOT/templates/go/README.md"
+t "README.md documents CACHE_MODE=ro and FuzzParsePort" \
+  bash -c 'grep -qF "CACHE_MODE=ro" "$1" && grep -qF "FuzzParsePort" "$1"' _ "$REPO_ROOT/README.md"
+t "README.tr.md documents CACHE_MODE=ro and FuzzParsePort" \
+  bash -c 'grep -qF "CACHE_MODE=ro" "$1" && grep -qF "FuzzParsePort" "$1"' _ "$REPO_ROOT/README.tr.md"
+
 suite_done "docs-contract"

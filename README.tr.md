@@ -17,7 +17,7 @@ English README: [README.md](README.md)
 > `[y/N]` sorar ve `setup/teardown.sh` Docker Engine, `cache-stack` ve Windows
 > köprüsünü sahiplik-duyarlı sırayla geri alır (`/var/lib/docker`, `.wslconfig`,
 > Windows WSL özellikleri/distroları ve `setup-nerdctl.sh` ise opt-in veya manuel kalır).
-> (`verify.sh` canlı bir benchmark'tır — tasarımı gereği gerçek imajlar derler ve süre ölçer.)
+> (`verify.sh` canlı bir yerel doğrulama scriptidir — geçici imajlar çeker/derler, geçici loopback registry ve builder'lar başlatır, çıkışta/kesintide yalnızca kendi oluşturduğu nesneleri temizler.)
 
 ## Neden
 
@@ -112,18 +112,19 @@ Yerel duman testleri için `./build.sh` varsayılan olarak `127.0.0.1:5000/<app>
    ./setup/init-project.sh rust myapp    # stack'ler: rust | go | node-ts
    cd myapp && ./build.sh                # CACHE_REF zaten .env'de
    ./build.sh -- --target prod           # ek buildx argümanları '--' sonrası (build.ps1: -ExtraArgs '--target','prod')
+   CACHE_MODE=ro CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ./build.sh # paylaşımlı CI cache'ini salt-okunur tüket
    ```
    ya da `templates/Dockerfile` + `templates/build.sh`'i elle kopyala.
 5. **Çalıştığını kanıtla**:
    ```bash
-   ./setup/verify.sh      # araç zincirini kontrol eder, soğuk/cached build süresini ölçer, registry cache döngüsünü test eder
+   ./setup/verify.sh      # adım-bazlı cache duman testi, medyan/yayılım zamanlama istatistikleri ve negatif kontrollü loopback registry döngüsü
    ```
 6. **Sonra çıkmak ister misin?** Kit kendini geri alır:
    ```bash
    ./setup/teardown.sh --dry-run   # geri alma planını önizle, hiçbir şey değişmez
    ./setup/teardown.sh             # konteynerler -> context -> servisler -> grup -> paketler -> repo dosyaları
    ```
-   `/var/lib/docker` ve `.wslconfig`'e yalnızca açıkça `--purge-data` /
+   Önceden var olan, dışarıdan değiştirilmiş ve sahipliği bilinmeyen sistem kaynakları varsayılan olarak korunur (eski kurulumlar için `--force-legacy`); `/var/lib/docker` ve `.wslconfig`'e yalnızca açıkça `--purge-data` /
    `--restore-wslconfig` verirsen dokunur.
 
 CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablonlar [`ci/`](ci/) klasöründe.
@@ -145,9 +146,9 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 
 ## Güvenlik ve Kalite Garantileri
 
-- **Tedarik zinciri bütünlüğü ve revizyona bağlı sürümler:** Docker APT imza anahtarı parmak izi doğrulaması (`setup-engine.sh`), fail-closed mimari bazlı SHA-256 tarball doğrulaması (`setup-nerdctl.sh`), digest sabitli konteyner imajları (`@sha256:...`), commit-SHA sabitli GitHub Actions ve tam-commit CI kapılı release hattıyla anahtarsız Sigstore OIDC arşiv provenance attestation'ları (`gh attestation verify`; çalışma zamanı destek matrisi kontrolleri için bkz. [SECURITY.md](SECURITY.md) & [docs/releasing.tr.md](docs/releasing.tr.md)).
+- **Tedarik zinciri bütünlüğü ve revizyona bağlı sürümler:** Docker APT imza anahtarı parmak izi doğrulaması (`setup-engine.sh`), fail-closed mimari bazlı SHA-256 tarball doğrulaması (`setup-nerdctl.sh`), SHA-256 doğrulamalı `pnpm@9.15.0` tarball'ı (`templates/node-ts/Dockerfile`), digest sabitli konteyner imajları (`@sha256:...`), commit-SHA sabitli GitHub Actions ve tam-commit CI kapılı release hattıyla anahtarsız Sigstore OIDC arşiv provenance attestation'ları (`gh attestation verify`; çalışma zamanı destek matrisi kontrolleri için bkz. [SECURITY.md](SECURITY.md) & [docs/releasing.tr.md](docs/releasing.tr.md)).
 - **Sertleştirilmiş şablonlar ve cache stack:** Root-olmayan sayısal `USER` (`1000:1000` / `65534:65534`), `SIGTERM`/`SIGINT` ile düzgün kapanma, `/healthz` uçları, HTTP zaman aşımları, CIS uyumlu Compose varsayılanları (`read_only`, `cap_drop: ALL`, `no-new-privileges`, `pids_limit`, kaynak/log sınırları) ve çöp toplamalı `registry:3` + salt-okunur proxy mirror.
-- **CI'da otomatik doğrulama:** 19 Bash sözleşme test seti + Pester v5 PowerShell testleri (`tests/powershell/`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, prod/dev şablon HTTP duman testleri ve `Ubuntu-22.04` / `Ubuntu-24.04` üzerinde gecelik gerçek WSL2 E2E testleri.
+- **CI'da otomatik doğrulama:** 19 Bash sözleşme test seti + Pester v5 PowerShell testleri (`tests/powershell/`), `go test` (`TestParsePort` + yerleşik Go fuzz testi `FuzzParsePort`), `shellcheck`, `PSScriptAnalyzer`, `hadolint`, `actionlint`, `yamllint`, `docker compose config`, `gitleaks`, `CodeQL`, `dependency-review`, prod/dev şablon HTTP duman testleri ve `Ubuntu-22.04` / `Ubuntu-24.04` üzerinde gecelik gerçek WSL2 E2E testleri.
 
 ## Repo haritası
 
@@ -159,16 +160,16 @@ CI tarafı için aynı `CACHE_REF` değerini pipeline'a bağla — hazır şablo
 | `setup/setup-engine.sh` | WSL içi Docker Engine + buildx + compose kurulumu (mevcut motoru yeniden kullanır; kaynak bazlı sahiplik ve mutasyon ilerlemesi tutar) |
 | `setup/setup-nerdctl.sh` | Opsiyonel daha hafif varyant: containerd + nerdctl |
 | `setup/protect-distro.sh` | Docker Desktop CLI/soket gölgelemesine karşı koruma (`check` ve `fix`) |
-| `setup/verify.sh` | Smoke test + cache benchmark (ilk ve ikinci build) |
+| `setup/verify.sh` | Canlı yerel doğrulama: adım-bazlı cache duman testi, zamanlama istatistikleri (medyan/yayılım) ve negatif kontrollü loopback registry döngüsü |
 | `setup/doctor.sh` | Günlük salt-okunur sağlık raporu (FAIL/WARN/INFO satırları) |
 | `setup/init-project.sh` | Proje iskeletleyici: stack şablonu + sarmalayıcılar + proje-özel `.env` |
 | `setup/windows-context.ps1` | Kit motoruna opt-in Windows erişimi (kimlik doğrulamasız loopback TCP `127.0.0.1:2375`, yerel işlemler için root eşdeğer; `-Undo` geri alır) |
 | `setup/teardown.sh` | Kit mutasyonlarını güvenli sırayla geri alır; önceden var olan, dışarıdan değişmiş ve sahipliği bilinmeyen kaynakları varsayılan olarak korur (eski kurulumlar için `--force-legacy`; veri/config silme opt-in) |
 | `cache-stack/` | `registry:3` (digest sabitli, read-only sertleştirilmiş, GC açık) + pull-through mirror (yalnızca `127.0.0.1`) |
-| `templates/` | Genel multi-stage Dockerfile + cache uyumlu build sarmalayıcıları |
-| `templates/node-ts/` | Çalışan Node 26 + TypeScript 7 örneği: prod + dev target'lar, `/pnpm/store` cache mount, `/healthz`, düzgün kapanma, `USER 1000:1000`, CIS sertleştirilmiş compose |
+| `templates/` | Genel multi-stage Dockerfile + cache uyumlu build sarmalayıcıları (`CACHE_MODE=rw\|ro\|off`, ayrık `CACHE_FROM_REF`/`CACHE_TO_REF`, `--build-arg`/`--secret` çıktı maskelemesi) |
+| `templates/node-ts/` | Çalışan Node 26 + TypeScript 7 örneği: prod + dev target'lar, SHA-256 doğrulamalı `pnpm@9.15.0` tarball'ı, `/pnpm/store` cache mount, `/healthz`, düzgün kapanma, `USER 1000:1000`, CIS sertleştirilmiş compose |
 | `templates/rust/` | Çalışan Rust örneği: dummy-crate deps katmanı, `sharing=locked` cargo registry/git mount'ları, musl statik binary, `ctrlc` kapanma, `/healthz`, `USER 65534:65534`, CIS sertleştirilmiş compose |
-| `templates/go/` | Çalışan Go örneği: `deps`-katmanı modül önbelleği + `GOCACHE` mount, `TARGETOS`/`TARGETARCH`, `scratch` prod imajı, `/healthz`, düzgün kapanma, `USER 65534:65534`, CIS sertleştirilmiş compose |
+| `templates/go/` | Çalışan Go örneği: `deps`-katmanı modül önbelleği + `GOCACHE` mount, `TARGETOS`/`TARGETARCH`, `scratch` prod imajı, `/healthz`, düzgün kapanma, `main_test.go` (`TestParsePort` + `FuzzParsePort`), `USER 65534:65534`, CIS sertleştirilmiş compose |
 | `ci/` | GitHub Actions (registry ve gha cache) ve GitLab CI şablonları |
 | `tests/` | 19 Bash sözleşme seti + Pester v5 PowerShell seti (`tests/powershell/`): guard, dry-run, onay, sahiplik, teardown, cache-politikası, şablon, workflow, doküman ve yönetişim testleri |
 | `docs/` | Kanıtlar, CLI/ortam değişkeni referansı, derinlemesine rehberler, SSS |

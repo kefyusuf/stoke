@@ -25,7 +25,10 @@ Prod/dev builds share the dependency layers — switching targets doesn't re-ins
 ## Shared cache (local ⇄ CI)
 
 ```bash
-# with the kit's wrapper (extra buildx args must follow '--'):
+# read-only local consumption of a shared CI cache (extra buildx args must follow '--'):
+CACHE_MODE=ro CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ../build.sh -- --target prod
+
+# push image + refresh cache (from CI or a trusted maintainer machine):
 CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 \
   ../build.sh -- --target prod
 ```
@@ -37,8 +40,9 @@ all stages because of `mode=max`.
 ## Adapting to your project
 
 1. Replace `src/`, `package.json`, `tsconfig.json` with your real code (keep
-   `packageManager` in sync with the pinned `npm install -g pnpm@9.15.0` version in the
-   Dockerfile, as Node >= 25 images no longer ship corepack).
+   `packageManager` in sync with `PNPM_VERSION=9.15.0` and `PNPM_SHA256` in the
+   Dockerfile, which verifies the official npm tarball via `sha256sum -c` because
+   Node >= 25 images no longer ship corepack).
 2. Keep the order: manifest COPY → install → source COPY → build. That ordering
    *is* the cache strategy ([docs/cache-guide.md](../../docs/cache-guide.md)).
 3. If you need extra runtime deps (native modules, openssl for Prisma, …), add

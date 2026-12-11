@@ -13,16 +13,17 @@ see the triage table below.
 ```bash
 # inside WSL, repo cloned to the distro filesystem (NOT /mnt/c):
 ./setup/setup-engine.sh          # once
-./setup/verify.sh                # proves the cache loop on your machine
+./setup/verify.sh                # proves the local cache mechanism on your machine
 ./setup/protect-distro.sh check  # if Docker Desktop coexists
 bash tests/run-tests.sh          # unit suites for the script contracts
 ```
 
 CI runs on every push: shellcheck (style severity on shipped scripts; warning severity
 on `tests/*.sh`), PSScriptAnalyzer + Pester v5 for the PowerShell scripts, `bash -n`,
-`hadolint`, `actionlint`, `yamllint`, `docker compose config`, the unit test suites,
-YAML parse, markdown link check, a gitleaks secret scan, CodeQL, dependency-review,
-and a real build + HTTP smoke of every template — mirror that locally before opening a PR:
+`go test` (`templates/go`), `hadolint`, `actionlint`, `yamllint`, `docker compose config`,
+the unit test suites, YAML parse, markdown link check, a gitleaks secret scan, CodeQL,
+dependency-review, and a real build + HTTP smoke of every template — mirror that locally
+before opening a PR:
 
 ```bash
 # (Git Bash on Windows: prefix the docker line with MSYS_NO_PATHCONV=1
@@ -33,6 +34,7 @@ docker run --rm -v "$PWD:/wk" -w /wk koalaman/shellcheck:stable \
   setup/verify.sh setup/teardown.sh setup/doctor.sh setup/init-project.sh \
   setup/lib/common.sh templates/build.sh
 for f in setup/*.sh setup/lib/*.sh templates/build.sh; do bash -n "$f"; done
+(cd templates/go && go test -v ./...)
 bash tests/run-tests.sh
 ```
 

@@ -18,12 +18,24 @@ All notable changes to stoke. Format follows
   triggers and the `buildkit` default-scope pitfall); the gha CI template
   carries the policy notes; build wrappers declare their trusted-local trust
   boundary; new `tests/test-ci-cache-policy.sh` guards the contracts
-- Ownership manifest: `setup-engine.sh` snapshots the pre-install state into
-  `/var/lib/stoke/ownership.env` (first mutation, never overwritten on re-run)
-  and reuses a pre-existing Docker Engine instead of reinstalling;
-  `teardown.sh` reverses only kit-created resources (allowlist parse, warned
-  full-reversal fallback for pre-ownership installs) and reports removed
-  legacy packages with a restore command. Covered by `tests/test-ownership.sh`
+- Ownership manifest & lifecycle recovery: `setup-engine.sh` records v2
+  per-resource pre-install state and mutation progress (`SETUP_STATE`,
+  `PKG_*_PRESENT`, `MUTATED_*`, and APT SHA-256 digests) into
+  `/var/lib/stoke/ownership.env` (never overwriting completed snapshots, and
+  cleaning untouched manifests on zero-mutation failures) while reusing a
+  pre-existing Docker Engine; `teardown.sh` reverses only kit-created resources
+  (including partial installs), preserves unknown system resources by default
+  unless `--force-legacy` is passed, preserves externally modified APT files,
+  retains the manifest and exits `1` on failed mandatory reversals, and reports
+  removed legacy packages with a restore command. Covered by `tests/test-ownership.sh`
+  and `tests/test-teardown.sh`
+- Wrapper read-only and split cache modes (`templates/build.sh`,
+  `templates/build.ps1`): added `CACHE_MODE` (`rw` | `ro` | `off`),
+  `CACHE_FROM_REF`, and `CACHE_TO_REF` (kept orthogonal to `PUSH`), plus
+  `--build-arg` / `--secret` trace redaction, `.env` hints in `init-project.sh`,
+  and concurrent default-branch writer notes in `ci/` templates (#45)
+- Go template unit and native fuzz tests (`templates/go/main_test.go`:
+  `TestParsePort` and `FuzzParsePort`), wired into `.github/workflows/ci.yml` (#48)
 - CI: `ci-ok` aggregation job - one stable merge-gate check covering lint,
   secrets and the whole template matrix (matrix renames can't weaken the gate)
 - CI: PSScriptAnalyzer lint for the PowerShell scripts (Write-Host excluded
@@ -32,18 +44,18 @@ All notable changes to stoke. Format follows
 ### Changed
 
 - Hardened all shell scripts (`setup-engine.sh`, `setup-nerdctl.sh`, `protect-distro.sh`, `init-project.sh`, `doctor.sh`, `verify.sh`, `teardown.sh`), PowerShell scripts (`setup-wsl.ps1`, `windows-context.ps1`), build wrappers (`build.sh`, `build.ps1`), stack templates (`node-ts`, `rust`, `go`), and `cache-stack` compose configs
+- Separated `setup/verify.sh` into step-specific functional smoke + output verification, base-image pre-pull + non-fatal timing characterization (`--runs`, `--skip-timing`, `min/median/max/spread`), and a negative-controlled loopback registry round trip with `RUN_ID`-scoped `EXIT`/`INT`/`TERM` cleanup and honest `LOCAL MECHANISM PASS` scope (#44)
 - Documented the Buildx `docker-container` + `--driver-opt network=host` (or `containerd-snapshotter`) prerequisite across README, setup, cache, and FAQ docs
-- Release workflow (`release.yml`) enforces a pre-release `verify` gate and publishes atomically via `--draft` after build-provenance attestation
+- Release workflow (`release.yml`) enforces a pre-release `verify` gate (including exact-commit green `ci-ok` check-run verification via `checks: read`, tag-to-commit identity, `sha256sum -c`, and published-release overwrite protection) and publishes atomically via `--draft` after build-provenance attestation; `docs/releasing*.md` now carry a revision-bound release evidence checklist and `GO / HOLD / PIVOT` decision gate (#47)
 - Reconciled `SECURITY.md` (added direct private reporting URL, SLAs, threat model, and release verification commands), completed Contributor Covenant v2.1 Enforcement Guidelines in `CODE_OF_CONDUCT.md`, and updated repo/CI hygiene files
+- Bumped pinned `rust:1-alpine` base digest in `templates/rust/Dockerfile` (#43)
 
 ### Fixed
 
+- Replaced unpinned `npm install -g pnpm@9.15.0` in `templates/node-ts/Dockerfile` with SHA-256-verified tarball installation (`PNPM_SHA256`, `sha256sum -c`), resolving OpenSSF Scorecard `PinnedDependenciesID` alert #19 (#48)
 - Fixed `.env` precedence, input validation, and `--` arg handling in `templates/build.sh` and `templates/build.ps1`
 - Fixed template healthchecks, graceful shutdown (`SIGTERM`/`SIGINT`), non-root numeric `USER`, and stale lockfiles
 - Fixed EN/TR documentation drift, broken commands (`PUSH=1`, `/pnpm/store`, `sudo protect-distro.sh fix`), and evidence citations (`Resource Saver`, standalone CLI licensing)
-
-### Fixed
-
 - `windows-context.ps1`: context existence was checked via output truthiness
   of `docker context inspect ... 2>$null` - under `$ErrorActionPreference="Stop"`
   pwsh leaks native stderr into the captured output, so an ABSENT context read
