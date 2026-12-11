@@ -169,7 +169,7 @@ Reverses everything installed by `setup-engine.sh` and `windows-context.ps1` in 
 
 ## Build Wrappers (`templates/build.sh` & `templates/build.ps1`)
 
-Both wrappers inject `--cache-from type=registry,ref=$CACHE_REF` and `--cache-to type=registry,ref=$CACHE_REF,mode=max` into `docker buildx build`.
+Both wrappers configure BuildKit registry caching via `CACHE_MODE` (`rw` | `ro` | `off`), `CACHE_FROM_REF`, and `CACHE_TO_REF`, independently of image `PUSH` (`0` = `--load`, `1` = `--push`). Printed `+ docker buildx ...` command traces redact `--build-arg` and `--secret` values while forwarding all arguments verbatim to `docker buildx`.
 
 **Configuration precedence**
 - `build.sh`: `explicit environment variable` > `.env` (allowlisted keys only, literal values, never `eval`'d) > `defaults`.
@@ -178,8 +178,11 @@ Both wrappers inject `--cache-from type=registry,ref=$CACHE_REF` and `--cache-to
 | Key / Env Var | PS1 Parameter | Default | Validation / Notes |
 |---|---|---|---|
 | `CACHE_REF` | `-CacheRef` | `127.0.0.1:5000/<dir>:buildcache` | Lowercased sanitized dir slug; no commas or whitespace (embedded in BuildKit comma-separated CSV flags). |
+| `CACHE_MODE` | `-CacheMode` | `rw` | `rw` (import + export `mode=max`), `ro` (import-only; rejects `CACHE_TO_REF`), or `off` (no cache flags; rejects `CACHE_FROM_REF`/`CACHE_TO_REF`). |
+| `CACHE_FROM_REF` | `-CacheFromRef` | `CACHE_REF` | Optional import ref override (`rw`/`ro`); same plain OCI ref validation. |
+| `CACHE_TO_REF` | `-CacheToRef` | `CACHE_REF` | Optional export ref override (`rw` only; never inherits `CACHE_FROM_REF`). |
 | `IMAGE` | `-Image` | *(unset)* | Optional target image tag (`-t "$IMAGE"`). **Required when `PUSH=1`**. |
-| `PUSH` | `-Push` | `0` | Must be `0` or `1`. `1` adds `--push`; `0` adds `--load`. |
+| `PUSH` | `-Push` | `0` | Must be `0` or `1`. `1` adds `--push`; `0` adds `--load` (independent of `CACHE_MODE`). |
 | `DOCKERFILE` | `-Dockerfile` | `Dockerfile` | Must not start with `-`. |
 | `CONTEXT` | `-Context` | `.` | Must not start with `-`. |
 
