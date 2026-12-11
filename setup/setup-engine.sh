@@ -93,7 +93,8 @@ fi
 [[ -n "$TARGET_USER" ]] || { warn "Cannot determine the invoking user (SUDO_USER/USER/id all unavailable)."; exit 1; }
 
 # --- ownership snapshot (read-only probes, before any mutation) ------------------
-# Records what pre-existed so teardown reverses ONLY what the kit created.
+# Records what pre-existed and tracks mutation progress so teardown reverses
+# ONLY what the kit actually created (including partial-install recovery).
 STATE_DIR="${KIT_STATE_DIR:-/var/lib/stoke}"
 OWNERSHIP="$STATE_DIR/ownership.env"
 APT_LIST="${KIT_APT_LIST:-/etc/apt/sources.list.d/docker.list}"
@@ -109,17 +110,161 @@ kit_wslconf_has_systemd() {
   grep -qsE '^[[:space:]]*systemd[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' "$WSL_CONF" 2>/dev/null
 }
 
-DOCKER_CE_PRESENT=0; kit_pkg_installed docker-ce && DOCKER_CE_PRESENT=1
+kit_sha256() {
+  local f="$1"
+  if [[ -f "$f" ]] && command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$f" | awk '{print $1}'
+  fi
+}
+
+PKG_DOCKER_CE_PRESENT=0; kit_pkg_installed docker-ce && PKG_DOCKER_CE_PRESENT=1
+PKG_DOCKER_CE_CLI_PRESENT=0; kit_pkg_installed docker-ce-cli && PKG_DOCKER_CE_CLI_PRESENT=1
+PKG_CONTAINERD_IO_PRESENT=0; kit_pkg_installed containerd.io && PKG_CONTAINERD_IO_PRESENT=1
+PKG_DOCKER_BUILDX_PRESENT=0; kit_pkg_installed docker-buildx-plugin && PKG_DOCKER_BUILDX_PRESENT=1
+PKG_DOCKER_COMPOSE_PRESENT=0; kit_pkg_installed docker-compose-plugin && PKG_DOCKER_COMPOSE_PRESENT=1
+DOCKER_CE_PRESENT="$PKG_DOCKER_CE_PRESENT"
+
+SERVICE_DOCKER_ENABLED=0
+if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled docker >/dev/null 2>&1; then
+  SERVICE_DOCKER_ENABLED=1
+fi
+
 GROUP_PRESENT=0; getent group docker >/dev/null 2>&1 && GROUP_PRESENT=1
 USER_IN_GROUP=0
 [[ " $(id -nG "$TARGET_USER" 2>/dev/null || true) " == *" docker "* ]] && USER_IN_GROUP=1
+
+APT_LIST_PRESENT=0; [[ -f "$APT_LIST" ]] && APT_LIST_PRESENT=1
+APT_KEYRING_PRESENT=0; [[ -f "$APT_KEYRING" ]] && APT_KEYRING_PRESENT=1
 APT_REPO_PRESENT=0
-[[ -f "$APT_LIST" || -f "$APT_KEYRING" ]] && APT_REPO_PRESENT=1
+[[ "$APT_LIST_PRESENT" == 1 || "$APT_KEYRING_PRESENT" == 1 ]] && APT_REPO_PRESENT=1
+
+CONTEXT_KIT_ENGINE_PRESENT=0
+if command -v docker >/dev/null 2>&1 && docker context inspect kit-engine >/dev/null 2>&1; then
+  CONTEXT_KIT_ENGINE_PRESENT=1
+fi
+
 LEGACY_PRESENT=""
 for pkg in docker.io docker-doc docker-compose podman-docker containerd runc; do
   kit_pkg_installed "$pkg" && LEGACY_PRESENT="${LEGACY_PRESENT:+$LEGACY_PRESENT }$pkg"
 done
 WSLCONF_SYSTEMD=0; kit_wslconf_has_systemd && WSLCONF_SYSTEMD=1
+
+# Progress flags for the current/resumed installation.
+MUTATED_APT_REPO=0
+MUTATED_PACKAGES=0
+MUTATED_WSLCONF=0
+MUTATED_SERVICE=0
+MUTATED_GROUP=0
+MUTATED_USER_GROUP=0
+APT_LIST_SHA256=""
+APT_KEYRING_SHA256=""
+
+PRE_OWNERSHIP_EXISTS=0
+EXISTING_SETUP_STATE=""
+if [[ -f "$OWNERSHIP" ]]; then
+  PRE_OWNERSHIP_EXISTS=1
+  while IFS='=' read -r k v; do
+    v="${v%$'\r'}"
+    case "$k" in
+      SETUP_STATE) EXISTING_SETUP_STATE="$v" ;;
+    esac
+  done < "$OWNERSHIP"
+  # If resuming from a partial install, retain the original pre-state snapshot
+  # while continuing mutation tracking.
+  if [[ "$EXISTING_SETUP_STATE" == "partial" || "$EXISTING_SETUP_STATE" == "in_progress" ]]; then
+    while IFS='=' read -r k v; do
+      v="${v%$'\r'}"
+      case "$k" in
+        DOCKER_CE_PRESENT)           DOCKER_CE_PRESENT="$v" ;;
+        PKG_DOCKER_CE_PRESENT)       PKG_DOCKER_CE_PRESENT="$v" ;;
+        PKG_DOCKER_CE_CLI_PRESENT)   PKG_DOCKER_CE_CLI_PRESENT="$v" ;;
+        PKG_CONTAINERD_IO_PRESENT)   PKG_CONTAINERD_IO_PRESENT="$v" ;;
+        PKG_DOCKER_BUILDX_PRESENT)   PKG_DOCKER_BUILDX_PRESENT="$v" ;;
+        PKG_DOCKER_COMPOSE_PRESENT)  PKG_DOCKER_COMPOSE_PRESENT="$v" ;;
+        SERVICE_DOCKER_ENABLED)      SERVICE_DOCKER_ENABLED="$v" ;;
+        GROUP_PRESENT)               GROUP_PRESENT="$v" ;;
+        USER_IN_GROUP)               USER_IN_GROUP="$v" ;;
+        APT_REPO_PRESENT)            APT_REPO_PRESENT="$v" ;;
+        APT_LIST_PRESENT)            APT_LIST_PRESENT="$v" ;;
+        APT_KEYRING_PRESENT)         APT_KEYRING_PRESENT="$v" ;;
+        CONTEXT_KIT_ENGINE_PRESENT)  CONTEXT_KIT_ENGINE_PRESENT="$v" ;;
+        LEGACY_PRESENT)              LEGACY_PRESENT="$v" ;;
+        WSLCONF_SYSTEMD)             WSLCONF_SYSTEMD="$v" ;;
+        TARGET_USER)                 TARGET_USER="$v" ;;
+        MUTATED_APT_REPO)            MUTATED_APT_REPO="$v" ;;
+        MUTATED_PACKAGES)            MUTATED_PACKAGES="$v" ;;
+        MUTATED_WSLCONF)             MUTATED_WSLCONF="$v" ;;
+        MUTATED_SERVICE)             MUTATED_SERVICE="$v" ;;
+        MUTATED_GROUP)               MUTATED_GROUP="$v" ;;
+        MUTATED_USER_GROUP)          MUTATED_USER_GROUP="$v" ;;
+        APT_LIST_SHA256)             APT_LIST_SHA256="$v" ;;
+        APT_KEYRING_SHA256)          APT_KEYRING_SHA256="$v" ;;
+      esac
+    done < "$OWNERSHIP"
+  fi
+fi
+
+OWNERSHIP_LOCKED=0
+if [[ "$PRE_OWNERSHIP_EXISTS" == 1 && "$EXISTING_SETUP_STATE" != "partial" && "$EXISTING_SETUP_STATE" != "in_progress" ]]; then
+  OWNERSHIP_LOCKED=1
+fi
+
+write_ownership_manifest() {
+  local state="$1"
+  [[ "$OWNERSHIP_LOCKED" == 1 ]] && return 0
+  local manifest
+  manifest="KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=$state
+DOCKER_CE_PRESENT=$DOCKER_CE_PRESENT
+PKG_DOCKER_CE_PRESENT=$PKG_DOCKER_CE_PRESENT
+PKG_DOCKER_CE_CLI_PRESENT=$PKG_DOCKER_CE_CLI_PRESENT
+PKG_CONTAINERD_IO_PRESENT=$PKG_CONTAINERD_IO_PRESENT
+PKG_DOCKER_BUILDX_PRESENT=$PKG_DOCKER_BUILDX_PRESENT
+PKG_DOCKER_COMPOSE_PRESENT=$PKG_DOCKER_COMPOSE_PRESENT
+SERVICE_DOCKER_ENABLED=$SERVICE_DOCKER_ENABLED
+GROUP_PRESENT=$GROUP_PRESENT
+USER_IN_GROUP=$USER_IN_GROUP
+APT_REPO_PRESENT=$APT_REPO_PRESENT
+APT_LIST_PRESENT=$APT_LIST_PRESENT
+APT_KEYRING_PRESENT=$APT_KEYRING_PRESENT
+CONTEXT_KIT_ENGINE_PRESENT=$CONTEXT_KIT_ENGINE_PRESENT
+LEGACY_PRESENT=$LEGACY_PRESENT
+WSLCONF_SYSTEMD=$WSLCONF_SYSTEMD
+TARGET_USER=$TARGET_USER
+MUTATED_APT_REPO=$MUTATED_APT_REPO
+MUTATED_PACKAGES=$MUTATED_PACKAGES
+MUTATED_WSLCONF=$MUTATED_WSLCONF
+MUTATED_SERVICE=$MUTATED_SERVICE
+MUTATED_GROUP=$MUTATED_GROUP
+MUTATED_USER_GROUP=$MUTATED_USER_GROUP
+APT_LIST_SHA256=$APT_LIST_SHA256
+APT_KEYRING_SHA256=$APT_KEYRING_SHA256"
+  kit_run sudo install -m 0755 -d "$STATE_DIR"
+  kit_run sudo tee "${OWNERSHIP}.tmp" > /dev/null <<< "$manifest"
+  kit_run sudo mv -f "${OWNERSHIP}.tmp" "$OWNERSHIP"
+}
+
+stage_dir=""
+CONSENT_GRANTED=0
+SETUP_FINISHED=0
+
+on_exit() {
+  local rc=$?
+  if [[ -n "$stage_dir" && -d "$stage_dir" ]]; then
+    rm -rf -- "$stage_dir"
+  fi
+  if ! kit_is_dry_run && [[ "$CONSENT_GRANTED" == 1 && "$SETUP_FINISHED" != 1 && "$OWNERSHIP_LOCKED" != 1 ]]; then
+    if [[ "$MUTATED_APT_REPO" == 1 || "$MUTATED_PACKAGES" == 1 || "$MUTATED_WSLCONF" == 1 || "$MUTATED_SERVICE" == 1 || "$MUTATED_GROUP" == 1 || "$MUTATED_USER_GROUP" == 1 ]]; then
+      write_ownership_manifest "partial" >/dev/null 2>&1 || true
+      warn "Setup failed mid-run (exit $rc); partial ownership saved in $OWNERSHIP (run setup/teardown.sh to reverse completed steps)."
+    else
+      if [[ "$PRE_OWNERSHIP_EXISTS" == 0 ]]; then
+        sudo rm -f "$OWNERSHIP" "${OWNERSHIP}.tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
+}
+trap on_exit EXIT
 
 # --- plan + consent ---------------------------------------------------------------
 if [[ "$DOCKER_CE_PRESENT" == 1 ]]; then
@@ -133,9 +278,14 @@ else
   - apt: add Docker's official repo ($APT_KEYRING, $APT_LIST) with GPG fingerprint check
   - apt: remove conflicting legacy packages (docker.io, docker-doc, docker-compose, podman-docker, containerd, runc)
   - apt: install docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin
-  - ownership: atomically record pre-install state in $OWNERSHIP
+  - ownership: atomically track pre-install state and mutation progress in $OWNERSHIP
   - systemd: enable docker.service (writes systemd=true into $WSL_CONF only if needed)
   - group: create 'docker' and add '$TARGET_USER' to it"
+fi
+CONSENT_GRANTED=1
+
+if [[ "$OWNERSHIP_LOCKED" == 1 ]]; then
+  info "Ownership record exists ($OWNERSHIP) - keeping the original snapshot"
 fi
 
 if [[ "$DOCKER_CE_PRESENT" == 1 ]]; then
@@ -150,7 +300,6 @@ else
     stage_dir="/tmp/kit-engine-dry-run"
   else
     stage_dir="$(mktemp -d)"
-    trap 'rm -rf "$stage_dir"' EXIT
   fi
   stage_key="$stage_dir/docker.asc"
   kit_run curl -fsSL "https://download.docker.com/$DOCKER_REPO_PATH/gpg" -o "$stage_key"
@@ -169,6 +318,12 @@ else
   # Herestring (not `echo |`) on purpose: in dry-run the consumer side of
   # kit_run does not read stdin, and a pipe producer would die of SIGPIPE.
   kit_run sudo tee "$APT_LIST" > /dev/null <<< "$sources_line"
+  if ! kit_is_dry_run; then
+    MUTATED_APT_REPO=1
+    APT_LIST_SHA256="$(kit_sha256 "$APT_LIST")"
+    APT_KEYRING_SHA256="$(kit_sha256 "$APT_KEYRING")"
+    write_ownership_manifest "in_progress"
+  fi
 
   info "Removing conflicting legacy packages (if any)"
   for pkg in docker.io docker-doc docker-compose podman-docker containerd runc; do
@@ -181,24 +336,10 @@ else
   info "Installing Docker Engine + buildx + compose plugin"
   kit_run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io \
     docker-buildx-plugin docker-compose-plugin
-fi
-
-# Record the pre-install snapshot only after package installation succeeds,
-# using temp-file + rename so mid-run failures never leave a stale/partial file.
-if [[ -f "$OWNERSHIP" ]]; then
-  info "Ownership record exists ($OWNERSHIP) - keeping the original snapshot"
-else
-  manifest="KIT_OWNERSHIP_VERSION=1
-DOCKER_CE_PRESENT=$DOCKER_CE_PRESENT
-GROUP_PRESENT=$GROUP_PRESENT
-USER_IN_GROUP=$USER_IN_GROUP
-APT_REPO_PRESENT=$APT_REPO_PRESENT
-LEGACY_PRESENT=$LEGACY_PRESENT
-WSLCONF_SYSTEMD=$WSLCONF_SYSTEMD
-TARGET_USER=$TARGET_USER"
-  kit_run sudo install -m 0755 -d "$STATE_DIR"
-  kit_run sudo tee "${OWNERSHIP}.tmp" > /dev/null <<< "$manifest"
-  kit_run sudo mv -f "${OWNERSHIP}.tmp" "$OWNERSHIP"
+  if ! kit_is_dry_run; then
+    MUTATED_PACKAGES=1
+    write_ownership_manifest "in_progress"
+  fi
 fi
 
 # systemd: needed for the docker service to persist across WSL restarts.
@@ -230,6 +371,7 @@ if [[ "$systemd_state" != "running" && "$systemd_state" != "degraded" ]]; then
     else
       kit_run sudo tee -a "$WSL_CONF" > /dev/null <<< $'\n[boot]\nsystemd=true'
     fi
+    if ! kit_is_dry_run; then MUTATED_WSLCONF=1; fi
     warn "systemd enabled - after this script finishes, run 'wsl --shutdown' from Windows and reopen this terminal."
   fi
 fi
@@ -237,18 +379,24 @@ fi
 if [[ "$systemd_state" == "running" || "$systemd_state" == "degraded" ]]; then
   info "Enabling and starting the docker service"
   kit_run sudo systemctl enable --now docker
+  if ! kit_is_dry_run && [[ "$SERVICE_DOCKER_ENABLED" == 0 ]]; then MUTATED_SERVICE=1; fi
 else
   warn "systemd not active yet - after 'wsl --shutdown', run: sudo systemctl enable --now docker"
 fi
 
 info "Adding '$TARGET_USER' to the docker group"
 kit_run sudo groupadd docker 2>/dev/null || true
+if ! kit_is_dry_run && [[ "$GROUP_PRESENT" == 0 ]]; then MUTATED_GROUP=1; fi
 kit_run sudo usermod -aG docker "$TARGET_USER"
+if ! kit_is_dry_run && [[ "$USER_IN_GROUP" == 0 ]]; then MUTATED_USER_GROUP=1; fi
 
 if kit_is_dry_run; then
   kit_dry_run_footer
   exit 0
 fi
+
+SETUP_FINISHED=1
+write_ownership_manifest "completed"
 
 info "Setup complete."
 cat <<'NEXT'

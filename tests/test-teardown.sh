@@ -25,8 +25,35 @@ REAL_RM="$(command -v rm 2>/dev/null || echo rm)"
 SUITE_HOME="$("$REAL_MKTEMP" -d)"
 export KIT_WSLCONFIG="$SUITE_HOME/.wslconfig"
 export KIT_DOCKER_DATA_ROOT="$SUITE_HOME/docker-data"
-# no ownership record here: exercises the warned full-reversal fallback
 export KIT_STATE_DIR="$SUITE_HOME/state"
+
+seed_kit_ownership() {
+  mkdir -p "$KIT_STATE_DIR"
+  cat > "$KIT_STATE_DIR/ownership.env" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=0
+PKG_DOCKER_CE_PRESENT=0
+PKG_DOCKER_CE_CLI_PRESENT=0
+PKG_CONTAINERD_IO_PRESENT=0
+PKG_DOCKER_BUILDX_PRESENT=0
+PKG_DOCKER_COMPOSE_PRESENT=0
+SERVICE_DOCKER_ENABLED=0
+GROUP_PRESENT=0
+USER_IN_GROUP=0
+APT_REPO_PRESENT=0
+APT_LIST_PRESENT=0
+APT_KEYRING_PRESENT=0
+WSLCONF_SYSTEMD=0
+MUTATED_APT_REPO=1
+MUTATED_PACKAGES=1
+MUTATED_WSLCONF=0
+MUTATED_SERVICE=1
+MUTATED_GROUP=1
+MUTATED_USER_GROUP=1
+TARGET_USER=kitrunner
+EOF
+}
 
 td_run() {
   local envspec="$1"; shift || true
@@ -40,6 +67,10 @@ exec "$@"
 EOF
   "$REAL_CHMOD" +x "$SB_BIN/sudo"
   for c in systemctl apt-get docker gpasswd groupdel rm cp rmdir du; do stub_cmd "$c" ''; done
+  # Deterministic presence probes for kit-owned resources (override via TD_EXTRA_STUBS)
+  stub_cmd dpkg-query 'install ok installed' 0
+  stub_cmd getent 'docker:x:999:kitrunner' 0
+  stub_cmd id 'kitrunner docker' 0
   # optional per-run stubs: TD_EXTRA_STUBS=("name=canned stdout" ...)
   local spec
   for spec in ${TD_EXTRA_STUBS[@]+"${TD_EXTRA_STUBS[@]}"}; do
@@ -58,7 +89,7 @@ EOF
 }
 
 # mutation lines in the stub log (excludes probes like "docker info", "uname -r")
-logged_mutations() { grep -E 'sudo |docker (compose|context)|gpasswd|groupdel|cp ' <<<"$(sandbox_calls)" || true; }
+logged_mutations() { grep -E 'sudo |docker (compose|context rm)|gpasswd|groupdel|cp ' <<<"$(sandbox_calls)" || true; }
 
 # --- flag surface ---------------------------------------------------------------
 
@@ -69,9 +100,11 @@ td_run "" --help
 t "--help exits 0" assert_eq "0" "$TD_RC"
 t "--help documents --purge-data" assert_contains "$TD_OUT" "--purge-data"
 t "--help documents --restore-wslconfig" assert_contains "$TD_OUT" "--restore-wslconfig"
+t "--help documents --force-legacy" assert_contains "$TD_OUT" "--force-legacy"
 
 # --- S2 inheritance: dry-run + consent -------------------------------------------
 
+seed_kit_ownership
 td_run "KIT_DRY_RUN=1"
 t "dry-run exits 0" assert_eq "0" "$TD_RC"
 t "dry-run prints the package purge it would run" \
@@ -86,6 +119,7 @@ t "aborted run executed zero mutations" assert_eq "" "$(logged_mutations)"
 
 # --- consented teardown: the full reversal, in order ------------------------------
 
+seed_kit_ownership
 td_run "KIT_YES=1"
 t "consented teardown exits 0" assert_eq "0" "$TD_RC"
 t "stops containers first (compose down)" \
@@ -99,8 +133,6 @@ t "removes the user from the docker group" \
 t "deletes the docker group" assert_contains "$(sandbox_calls)" "groupdel docker"
 t "purges the docker packages" \
   assert_contains "$(sandbox_calls)" "apt-get purge -y docker-ce"
-t "removes apt repo + keyring files" \
-  assert_contains "$(sandbox_calls)" "rm -f /etc/apt/sources.list.d/docker.list"
 t "keeps docker data by default" \
   assert_eq "0" "$(grep -c 'rm -rf' <<<"$(sandbox_calls)")"
 t "does not touch .wslconfig without the flag" \
@@ -114,6 +146,50 @@ reversal_order_ok() {
   [[ -n "$n_compose" && -n "$n_purge" && "$n_compose" -lt "$n_purge" ]]
 }
 t "order: compose down runs before apt purge" reversal_order_ok
+
+# --- unknown ownership defaults to safe preservation; --force-legacy opts in ----
+
+"$REAL_RM" -f "$KIT_STATE_DIR/ownership.env"
+td_run "KIT_YES=1"
+t "unknown ownership (no manifest) exits 0 safely" assert_eq "0" "$TD_RC"
+t "unknown ownership warns and mentions --force-legacy" assert_contains "$TD_OUT" "--force-legacy"
+no_purge_unknown() { [[ "$(sandbox_calls)" != *"apt-get purge"* && "$(sandbox_calls)" != *"groupdel"* && "$(sandbox_calls)" != *"systemctl disable"* ]]; }
+t "unknown ownership preserves system packages/group/service" no_purge_unknown
+t "unknown ownership still cleans kit-engine context" assert_contains "$(sandbox_calls)" "docker context rm -f kit-engine"
+
+td_run "KIT_YES=1" --force-legacy
+t "--force-legacy with missing manifest exits 0" assert_eq "0" "$TD_RC"
+t "--force-legacy announces force reversal" assert_contains "$TD_OUT" "LEGACY FORCE REVERSAL"
+t "--force-legacy purges packages" assert_contains "$(sandbox_calls)" "apt-get purge -y docker-ce"
+t "--force-legacy deletes group" assert_contains "$(sandbox_calls)" "groupdel docker"
+
+# --- failed mandatory reversal vs already-absent & repeated recovery -------------
+
+seed_kit_ownership
+TD_FAIL_CMDS=("groupdel")
+td_run "KIT_YES=1"
+t "failed mandatory reversal (groupdel rc=1) exits 1" assert_eq "1" "$TD_RC"
+no_complete_on_fail() { [[ "$TD_OUT" != *"Teardown complete"* ]]; }
+t "failed reversal never says Teardown complete" no_complete_on_fail
+t "failed reversal reports incomplete teardown" assert_contains "$TD_OUT" "incomplete"
+t "failed reversal retains ownership.env for recovery" bash -c '[[ -f "$1" ]]' _ "$KIT_STATE_DIR/ownership.env"
+t "failed reversal records TEARDOWN_STATE=partial" bash -c 'grep -q "^TEARDOWN_STATE=partial$" "$1"' _ "$KIT_STATE_DIR/ownership.env"
+
+# Repeated recovery after fixing the failing command cleans up and removes manifest
+td_run "KIT_YES=1"
+t "repeated recovery run exits 0" assert_eq "0" "$TD_RC"
+t "repeated recovery announces Teardown complete" assert_contains "$TD_OUT" "Teardown complete"
+t "repeated recovery removes ownership.env" assert_contains "$(sandbox_calls)" "rm -f $KIT_STATE_DIR/ownership.env"
+
+# Already-absent resources skip cleanly without failing
+seed_kit_ownership
+TD_FAIL_CMDS=("dpkg-query" "getent")
+TD_EXTRA_STUBS=("id=kitrunner")
+td_run "KIT_YES=1"
+t "already-absent resources exit 0 cleanly" assert_eq "0" "$TD_RC"
+no_purge_absent() { [[ "$(sandbox_calls)" != *"apt-get purge"* && "$(sandbox_calls)" != *"groupdel"* && "$(sandbox_calls)" != *"gpasswd -d"* ]]; }
+t "already-absent resources skip unnecessary mutations" no_purge_absent
+t "already-absent recovery removes ownership.env" assert_contains "$(sandbox_calls)" "rm -f $KIT_STATE_DIR/ownership.env"
 
 # --- optional flags ----------------------------------------------------------------
 

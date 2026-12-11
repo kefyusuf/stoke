@@ -77,7 +77,7 @@ Opt-in bridge that exposes the WSL2 Docker Engine to Windows-native tools (`dock
 
 ### `setup/setup-engine.sh`
 
-Installs Docker Engine CE, `docker-buildx-plugin`, and `docker-compose-plugin` inside Ubuntu/Debian WSL2 using Docker's official APT repository (signing key verified by exact fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`), enables `systemd` in `/etc/wsl.conf` if needed, adds the user to the `docker` group, and atomically records pre-existing resources in `/var/lib/stoke/ownership.env` so `teardown.sh` only removes what this script installed.
+Installs Docker Engine CE, `docker-buildx-plugin`, and `docker-compose-plugin` inside Ubuntu/Debian WSL2 using Docker's official APT repository (signing key verified by exact fingerprint `9DC858229FC7DD38854AE2D88D81803C0EBFCD88`), enables `systemd` in `/etc/wsl.conf` if needed, adds the user to the `docker` group, and atomically records pre-existing per-resource state plus mutation progress (`SETUP_STATE=in_progress|partial|completed`, `MUTATED_*`, and APT file SHA-256 digests) in `/var/lib/stoke/ownership.env` so `teardown.sh` reverses only what this script actually created (including partial-install recovery).
 
 ```bash
 ./setup/setup-engine.sh [--dry-run] [--yes] [-h|--help]
@@ -154,16 +154,17 @@ Live smoke test and cache benchmark: builds a small Alpine test image cold and w
 
 ### `setup/teardown.sh`
 
-Reverses everything installed by `setup-engine.sh` and `windows-context.ps1` in reverse-safe order, respecting `/var/lib/stoke/ownership.env` so pre-existing Docker installations are left intact.
+Reverses what `setup-engine.sh` and `windows-context.ps1` installed in reverse-safe order, respecting `/var/lib/stoke/ownership.env` (v1/v2) per resource (including partial installs). Unknown/missing ownership preserves system packages, groups, and services by default (cleaning only kit-namespaced resources) unless `--force-legacy` is passed; externally modified APT files are preserved; failed mandatory reversals retain the manifest for recovery and exit `1` without claiming completion.
 
 ```bash
-./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [-h|--help]
+./setup/teardown.sh [--dry-run] [--yes] [--purge-data] [--restore-wslconfig] [--force-legacy] [-h|--help]
 ```
 
 | Flag | Default | Effect |
 |---|---|---|
 | `--purge-data` | off | Also deletes Docker data root (`/var/lib/docker`). Without this flag, image/volume data is preserved. |
 | `--restore-wslconfig` | off | Restores the newest `%USERPROFILE%\.wslconfig.bak.*` backup created by `setup-wsl.ps1`. |
+| `--force-legacy` | off | Opts in to full package/group/service reversal when `/var/lib/stoke/ownership.env` is absent or corrupt. |
 
 ---
 
