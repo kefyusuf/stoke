@@ -28,12 +28,20 @@ yolla sağlar:
    yeniden kullanır. (`127.0.0.1:5000` yalnızca bu makinede yerel test içindir; CI için
    GHCR/GitLab/Harbor kullan.)
 
-`templates/build.sh` bunu tek komutta sarar:
+`templates/build.sh` bunu açık okuma/yazma modlarıyla tek komutta sarar:
 
 ```bash
-CACHE_REF=127.0.0.1:5000/myapp:buildcache ./build.sh                                   # yerel registry
-CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 ./build.sh # CI ile paylaşımlı
+./build.sh                                                              # yerel rw (CACHE_REF .env'den)
+CACHE_MODE=ro CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ./build.sh    # uzak CI cache'ini salt-okunur tüket (export yok)
+CACHE_FROM_REF=ghcr.io/org/myapp:buildcache ./build.sh                  # uzak CI cache'ini oku, yerel CACHE_REF'e yaz
+CACHE_REF=ghcr.io/org/myapp:buildcache IMAGE=ghcr.io/org/myapp:latest PUSH=1 ./build.sh # imaj push + cache export
 ```
+
+- **`CACHE_MODE` (`rw` | `ro` | `off`):** `rw` (varsayılan) hem import hem `mode=max` export yapar; `ro` yalnızca `--cache-from` üretir, asla `--cache-to` yazmaz; `off` iki registry cache bayrağını da eklemez.
+- **`CACHE_FROM_REF` / `CACHE_TO_REF`:** Okuma ve yazma ref'lerini ayırır. `CACHE_TO_REF` varsayılan olarak `CACHE_REF`'i kullanır (asla `CACHE_FROM_REF`'ten miras almaz); böylece yalnızca `CACHE_FROM_REF` vermek uzak paylaşımlı ref'e yanlışlıkla yazmaz.
+- **`PUSH` (`0` | `1`) ve cache export ayrımı:** `PUSH` yalnızca üretilen imaj için `--load` / `--push` kararını verir; `CACHE_MODE=ro` ve `PUSH=1 IMAGE=...` birlikteyken imaj push'lanır ama cache export edilmez.
+- **Eksik uzak cache:** İthal edilen ref mevcut değilse veya erişilemiyorsa BuildKit uyarı basar ve build'i kırmadan soğuk derlemeye düşer.
+- **Çıktı maskeleme:** `--build-arg` ve `--secret` değerleri `docker buildx`'e olduğu gibi iletilir, ancak ekrana basılan `+ docker buildx ...` izinde değerleri `<redacted>` olarak gizlenir.
 
 Eşdeğer ham komut:
 
@@ -115,19 +123,20 @@ Kit'in politikası — **paylaşılan ref başına tek güvenilir yazar**:
 
 | Bağlam | Okuma (`cache-from`) | Yazma (`cache-to`) |
 |---|---|---|
-| Yerel geliştirme (`build.sh` / `build.ps1`) | evet (yerel veya paylaşımlı ref) | evet — yerel `127.0.0.1:5000` ref'ine (dizüstü bilgisayarlardan uzak CI tag'ini ezmekten kaçının) |
-| CI, default branch | evet | **evet — ekiplerde paylaşılan ref'in tek yazarı** |
+| Yerel geliştirme (`CACHE_MODE=ro`) | evet (paylaşımlı uzak veya yerel ref) | **hayır** (CI cache'inin güvenli salt-okunur tüketimi) |
+| Yerel geliştirme (`CACHE_MODE=rw`, varsayılan) | evet (`CACHE_FROM_REF` veya `CACHE_REF`) | evet — yerel `127.0.0.1:5000` `CACHE_TO_REF`/`CACHE_REF`'e (asla `CACHE_FROM_REF` miras alınmaz) |
+| CI, default branch | evet | **evet — paylaşılan ref'in birincil yazarı** |
 | CI, pull request / merge request | evet | **hayır** (registry backend) |
 
-- **Yazar çakışması ve çoklu mimari (`amd64` / `arm64`):** Hem geliştirici bilgisayarlarının hem de CI `main` dalının aynı değiştirilebilir `:buildcache` tag'ine yazması son-yazan-kazanır çalkantısı yaratır; iki farklı mimarinin tek tag'e yazması ise diğer mimarinin katmanlarını ezer. Yerel `build.sh` yazmalarını yerel `127.0.0.1:5000` üzerinde tutun (isteğe bağlı olarak salt-okunur CI ref'ini `--cache-from` olarak ekleyin), uzak `:buildcache` ref'inin tek yazarı olarak CI ana dalını bırakın ve çoklu mimari imajlarda tag'leri mimariye göre ayırın (`:buildcache-amd64`, `:buildcache-arm64`).
-- `ci/github-actions.yml` ve `ci/gitlab-ci.yml` bunu birebir uygular: PR/MR job'ı
+- **Yazar çakışması, eşzamanlılık ve mimari/hedef ayrımı:** Hem geliştirici bilgisayarlarının hem de CI `main` dalının aynı değiştirilebilir `:buildcache` tag'ine yazması son-yazan-kazanır çalkantısı yaratır; farklı mimarilerin veya hedeflerin (`dev` vs `prod`) tek tag'e yazması katmanları ezer. Geliştirici makinelerinden `CACHE_MODE=ro CACHE_FROM_REF=...` (veya uzak `CACHE_FROM_REF` ile yerel `CACHE_TO_REF`) kullanın, uzak `:buildcache` ref'ine yazmayı CI ana dalına bırakın ve tag'leri mimari/hedefe göre ayırın (`:buildcache-amd64`, `:buildcache-arm64`, `:buildcache-prod`). Not: kitle gelen CI şablonları varsayılan olarak eşzamanlı default-branch koşularını sıralamaz — hızlı merge'lerde sıralı cache yayını gerekiyorsa GitHub workflow `concurrency:` (`cancel-in-progress: false`) veya GitLab `resource_group` ekleyin.
+- `ci/github-actions.yml` ve `ci/gitlab-ci.yml` PR/MR salt-okunur korumasını birebir uygular: PR/MR job'ı
   yalnız import eder; `:buildcache`'i default-branch job'ı tazeler. Bozuk ya da
   kötü niyetli bir PR paylaşılan cache'i asla zehirleyemez.
 - Fork PR'ları ayrıca özel bir GHCR cache manifest'ini *okuyamaz* bile
   (`GITHUB_TOKEN`'ları salt-okunur ve fork'a kapsamlıdır) — soğuk build alırlar.
-- Wrapper'lar her zaman export eder (`mode=max`): onlar **güvenilir-yerel araçlardır**.
+- Varsayılan `rw` modunda wrapper'lar export eder (`mode=max`): onlar **güvenilir-yerel araçlardır**.
   Yalnız güvendiğiniz checkout'larda çalıştırın; paylaşılan ref'in yazma
-  credential'ını asla güvenilmeyen koda vermeyin.
+  credential'ını asla güvenilmeyen koda vermeyin. Uzak registry doğrulamalarını mevcut paylaşılan tag ve kimlik bilgilerine dokunmadan, ayrıca yetkilendirilmiş geçici (disposable) test tag'leriyle yapın.
 
 ### GitHub-native cache (`type=gha`) farklıdır
 

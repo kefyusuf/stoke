@@ -75,13 +75,16 @@ Describe 'templates/build.ps1' {
     BeforeEach {
         $global:stokePesterState.DockerCalls.Clear()
         $script:savedEnv = @{
-            CACHE_REF  = $env:CACHE_REF
-            PUSH       = $env:PUSH
-            IMAGE      = $env:IMAGE
-            DOCKERFILE = $env:DOCKERFILE
-            CONTEXT    = $env:CONTEXT
+            CACHE_REF      = $env:CACHE_REF
+            CACHE_MODE     = $env:CACHE_MODE
+            CACHE_FROM_REF = $env:CACHE_FROM_REF
+            CACHE_TO_REF   = $env:CACHE_TO_REF
+            PUSH           = $env:PUSH
+            IMAGE          = $env:IMAGE
+            DOCKERFILE     = $env:DOCKERFILE
+            CONTEXT        = $env:CONTEXT
         }
-        Remove-Item Env:CACHE_REF, Env:PUSH, Env:IMAGE, Env:DOCKERFILE, Env:CONTEXT -ErrorAction SilentlyContinue
+        Remove-Item Env:CACHE_REF, Env:CACHE_MODE, Env:CACHE_FROM_REF, Env:CACHE_TO_REF, Env:PUSH, Env:IMAGE, Env:DOCKERFILE, Env:CONTEXT -ErrorAction SilentlyContinue
         $script:TempBase = Join-Path ([System.IO.Path]::GetTempPath()) ('stoke-pester-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $script:TempBase | Out-Null
     }
@@ -148,10 +151,58 @@ Describe 'templates/build.ps1' {
             { & $script:BuildPs1 -CacheRef 'x,type=local,dest=/tmp/out' } | Should -Throw '*Invalid CACHE_REF*'
             { & $script:BuildPs1 -Push 'true' } | Should -Throw '*must be 0 or 1*'
             { & $script:BuildPs1 -Context '--output=type=local' } | Should -Throw "*must not start with '-'*"
+            { & $script:BuildPs1 -CacheMode 'bogus' } | Should -Throw '*Invalid CACHE_MODE*'
+            { & $script:BuildPs1 -CacheMode 'ro' -CacheToRef '127.0.0.1:5000/nope:buildcache' } | Should -Throw '*CACHE_TO_REF*'
+            { & $script:BuildPs1 -CacheMode 'off' -CacheFromRef 'ghcr.io/org/app:buildcache' } | Should -Throw '*CACHE_MODE=off*'
+            { & $script:BuildPs1 -CacheFromRef 'x,type=local' } | Should -Throw '*Invalid CACHE_FROM_REF*'
+            { & $script:BuildPs1 -CacheToRef 'x,type=local' } | Should -Throw '*Invalid CACHE_TO_REF*'
         } finally {
             Pop-Location
         }
         $global:stokePesterState.DockerCalls.Count | Should -Be 0
+    }
+
+    It 'supports CacheMode ro, off, split refs, and Push independence' {
+        $proj = Join-Path $script:TempBase 'cache-modes'
+        New-Item -ItemType Directory -Path $proj | Out-Null
+        Set-Content -LiteralPath (Join-Path $proj 'Dockerfile') -Value 'FROM scratch'
+        Push-Location $proj
+        try {
+            & $script:BuildPs1 -CacheMode 'ro' -CacheRef 'ghcr.io/org/app:buildcache'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match '--cache-from=type=registry,ref=ghcr\.io/org/app:buildcache'
+            $global:stokePesterState.DockerCalls[-1] | Should -Not -Match '--cache-to'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match '--load'
+
+            & $script:BuildPs1 -CacheMode 'ro' -CacheFromRef 'ghcr.io/org/app:buildcache' -Push '1' -Image 'ghcr.io/org/app:sha1'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match '--push'
+            $global:stokePesterState.DockerCalls[-1] | Should -Not -Match '--cache-to'
+
+            & $script:BuildPs1 -CacheFromRef 'ghcr.io/org/app:buildcache'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match '--cache-from=type=registry,ref=ghcr\.io/org/app:buildcache'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match '--cache-to=type=registry,ref=127\.0\.0\.1:5000/cache-modes:buildcache,mode=max'
+
+            & $script:BuildPs1 -CacheMode 'off'
+            $global:stokePesterState.DockerCalls[-1] | Should -Not -Match '--cache-from'
+            $global:stokePesterState.DockerCalls[-1] | Should -Not -Match '--cache-to'
+        } finally {
+            Pop-Location
+        }
+    }
+
+    It 'redacts --build-arg and --secret values from console trace while passing verbatim to docker' {
+        $proj = Join-Path $script:TempBase 'redact-test'
+        New-Item -ItemType Directory -Path $proj | Out-Null
+        Set-Content -LiteralPath (Join-Path $proj 'Dockerfile') -Value 'FROM scratch'
+        Push-Location $proj
+        try {
+            $out = & $script:BuildPs1 -ExtraArgs @('--build-arg', 'API_TOKEN=supersecret', '--secret', 'id=tok,src=/tmp/secretfile') 6>&1 | Out-String
+            $out | Should -Not -Match 'supersecret'
+            $out | Should -Not -Match '/tmp/secretfile'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match 'API_TOKEN=supersecret'
+            $global:stokePesterState.DockerCalls[-1] | Should -Match 'id=tok,src=/tmp/secretfile'
+        } finally {
+            Pop-Location
+        }
     }
 }
 

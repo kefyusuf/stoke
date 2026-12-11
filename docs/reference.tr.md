@@ -172,7 +172,7 @@ Canlı yerel doğrulama (yoksa sabitli imajları çeker, geçici imajlar derler,
 
 ## Build Sarmalayıcıları (`templates/build.sh` ve `templates/build.ps1`)
 
-İki sarmalayıcı da `docker buildx build` komutuna `--cache-from type=registry,ref=$CACHE_REF` ve `--cache-to type=registry,ref=$CACHE_REF,mode=max` bayraklarını ekler.
+İki sarmalayıcı da BuildKit registry cache davranışını imaj `PUSH` (`0` = `--load`, `1` = `--push`) ayarından bağımsız olarak `CACHE_MODE` (`rw` | `ro` | `off`), `CACHE_FROM_REF` ve `CACHE_TO_REF` ile yönetir. Ekrana yazdırılan `+ docker buildx ...` izi `--build-arg` ve `--secret` değerlerini maskeler; `docker buildx`'e argümanlar ham haliyle iletilir.
 
 **Yapılandırma öncelik sırası**
 - `build.sh`: `açık ortam değişkeni` > `.env` (yalnızca izinli anahtarlar, literal değerler, asla `eval` edilmez) > `varsayılanlar`.
@@ -181,8 +181,11 @@ Canlı yerel doğrulama (yoksa sabitli imajları çeker, geçici imajlar derler,
 | Anahtar / Ortam Değişkeni | PS1 Parametresi | Varsayılan | Doğrulama / Notlar |
 |---|---|---|---|
 | `CACHE_REF` | `-CacheRef` | `127.0.0.1:5000/<dizin>:buildcache` | Küçük harfe çevrilmiş ve arındırılmış dizin adı; virgül veya boşluk içeremez (BuildKit'in virgülle ayrılmış CSV seçeneklerine gömülür). |
+| `CACHE_MODE` | `-CacheMode` | `rw` | `rw` (import + `mode=max` export), `ro` (yalnızca import; `CACHE_TO_REF` ile yasak) veya `off` (cache bayrağı yok; `CACHE_FROM_REF`/`CACHE_TO_REF` ile yasak). |
+| `CACHE_FROM_REF` | `-CacheFromRef` | `CACHE_REF` | Opsiyonel okuma ref'i (`rw`/`ro`); aynı düz OCI ref doğrulaması. |
+| `CACHE_TO_REF` | `-CacheToRef` | `CACHE_REF` | Opsiyonel yazma ref'i (yalnızca `rw`; asla `CACHE_FROM_REF` miras almaz). |
 | `IMAGE` | `-Image` | *(tanımsız)* | Opsiyonel hedef imaj etiketi (`-t "$IMAGE"`). **`PUSH=1` iken zorunludur**. |
-| `PUSH` | `-Push` | `0` | `0` veya `1` olmalıdır. `1` `--push`, `0` `--load` ekler. |
+| `PUSH` | `-Push` | `0` | `0` veya `1` olmalıdır. `1` `--push`, `0` `--load` ekler (`CACHE_MODE` ile bağımsızdır). |
 | `DOCKERFILE` | `-Dockerfile` | `Dockerfile` | `-` ile başlayamaz. |
 | `CONTEXT` | `-Context` | `.` | `-` ile başlayamaz. |
 
