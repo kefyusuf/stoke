@@ -276,6 +276,7 @@ APT_KEYRING_SHA256=$APT_KEYRING_SHA256"
 }
 
 stage_dir=""
+cleanup_stage_dir=""
 CONSENT_GRANTED=0
 SETUP_FINISHED=0
 
@@ -312,8 +313,8 @@ reconcile_package_state() {
 
 on_exit() {
   local rc=$?
-  if [[ -n "$stage_dir" && -d "$stage_dir" ]]; then
-    rm -rf -- "$stage_dir"
+  if ! kit_is_dry_run && [[ -n "$cleanup_stage_dir" && -d "$cleanup_stage_dir" ]]; then
+    rm -rf -- "$cleanup_stage_dir"
   fi
   if ! kit_is_dry_run && [[ "$CONSENT_GRANTED" == 1 && "$SETUP_FINISHED" != 1 && "$OWNERSHIP_LOCKED" != 1 ]]; then
     if [[ "$PACKAGES_INTENT" == 1 && "$PACKAGES_STATE" == "in_progress" ]]; then
@@ -362,9 +363,11 @@ else
 
   info "Adding Docker's official apt repository ($ID / $VERSION_CODENAME)"
   if kit_is_dry_run; then
-    stage_dir="/tmp/kit-engine-dry-run"
+    dry_run_tmp="${TMPDIR:-/tmp}"
+    stage_dir="${dry_run_tmp%/}/kit-engine-dry-run"
   else
     stage_dir="$(mktemp -d)"
+    cleanup_stage_dir="$stage_dir"
   fi
   stage_key="$stage_dir/docker.asc"
   kit_run curl -fsSL "https://download.docker.com/$DOCKER_REPO_PATH/gpg" -o "$stage_key"
