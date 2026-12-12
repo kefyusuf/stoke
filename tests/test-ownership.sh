@@ -105,7 +105,31 @@ own_teardown_run() {
   for c in systemctl apt-get docker gpasswd groupdel cp rmdir du; do stub_cmd "$c" ''; done
   stub_cmd dpkg-query 'install ok installed' 0
   stub_cmd getent 'docker:x:999:kitrunner' 0
-  stub_cmd id 'kitrunner docker' 0
+  if [[ -n "${OWN_TD_DOCKER_MEMBERS+x}" ]]; then
+    cat > "$SB_BIN/id" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "id \$*" >> "\$STUB_LOG"
+case "\${1:-}" in
+  -un)
+    printf '%s\n' "${OWN_TD_SUDO_USER:-kitrunner}"
+    ;;
+  -nG)
+    u="\${2:-${OWN_TD_SUDO_USER:-kitrunner}}"
+    if [[ " ${OWN_TD_DOCKER_MEMBERS} " == *" \$u "* ]]; then
+      printf '%s\n' "\$u docker"
+    else
+      printf '%s\n' "\$u"
+    fi
+    ;;
+  *)
+    printf '%s\n' "${OWN_TD_SUDO_USER:-kitrunner} docker"
+    ;;
+esac
+EOF
+    "$REAL_CHMOD" +x "$SB_BIN/id"
+  else
+    stub_cmd id 'kitrunner docker' 0
+  fi
   # rm passes through so the ownership record is REALLY removed; every rm
   # target is sandboxed via the KIT_* seams below.
   cat > "$SB_BIN/rm" <<EOF
@@ -120,6 +144,10 @@ EOF
               export KIT_TCP_DROPIN="$SUITE_HOME/kit-tcp.conf"
               export KIT_APT_LIST="${OWN_APT_LIST:-$SUITE_HOME/docker.list}"
               export KIT_APT_KEYRING="${OWN_APT_KEYRING:-$SUITE_HOME/docker.asc}"
+              if [[ -n "${OWN_TD_SUDO_USER:-}" ]]; then
+                export SUDO_USER="$OWN_TD_SUDO_USER"
+                export USER="$OWN_TD_SUDO_USER"
+              fi
               bash "$TEARDOWN" "$@" </dev/null ) 2>&1 3>&1 )"
   TD_RC=$?
 }
@@ -336,5 +364,95 @@ t "subset ownership purges kit-installed docker-ce" assert_contains "$(sandbox_c
 no_groupdel_subset() { [[ "$(sandbox_calls)" != *"groupdel"* ]]; }
 t "subset ownership preserves pre-existing docker group" no_groupdel_subset
 t "subset ownership removes kit-added user membership" assert_contains "$(sandbox_calls)" "gpasswd -d"
+
+# --- Issue #59: recorded Docker group member during teardown --------------------
+
+"$REAL_RM" -f "$OWNERSHIP"
+OWN_SUDO_USER=alice own_engine_run fresh --yes
+OWN_TD_SUDO_USER=bob OWN_TD_DOCKER_MEMBERS="alice bob" own_teardown_run --yes
+t "issue #59: different setup/teardown callers exit 0" assert_eq "0" "$TD_RC"
+t "issue #59: removes recorded setup user alice from docker group" \
+  assert_contains "$(sandbox_calls)" "gpasswd -d alice docker"
+no_bob_removal() { [[ "$(sandbox_calls)" != *"gpasswd -d bob docker"* ]]; }
+t "issue #59: does not remove teardown caller bob from docker group" no_bob_removal
+t "issue #59: checks id -nG for recorded user alice" \
+  assert_contains "$(sandbox_calls)" "id -nG alice"
+
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=0
+GROUP_PRESENT=1
+USER_IN_GROUP=0
+APT_REPO_PRESENT=0
+MUTATED_GROUP=0
+MUTATED_USER_GROUP=1
+TARGET_USER=alice
+EOF
+OWN_TD_SUDO_USER=bob OWN_TD_DOCKER_MEMBERS="bob" own_teardown_run --yes
+t "issue #59: absent recorded user exits 0" assert_eq "0" "$TD_RC"
+no_any_gpasswd() { [[ "$(sandbox_calls)" != *"gpasswd -d"* ]]; }
+t "issue #59: does not call gpasswd when recorded user already absent" no_any_gpasswd
+t "issue #59: reports recorded user alice already absent" \
+  assert_contains "$TD_OUT" "User 'alice' already absent from docker group"
+
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=0
+GROUP_PRESENT=1
+USER_IN_GROUP=0
+APT_REPO_PRESENT=0
+MUTATED_GROUP=0
+MUTATED_USER_GROUP=1
+TARGET_USER=alice
+EOF
+OWN_TD_SUDO_USER=bob OWN_TD_DOCKER_MEMBERS="alice bob" own_teardown_run --dry-run
+t "issue #59: dry-run exits 0" assert_eq "0" "$TD_RC"
+t "issue #59: dry-run previews gpasswd -d alice docker" \
+  assert_contains "$TD_OUT" "[DRY-RUN] sudo gpasswd -d alice docker"
+no_bob_dry_removal() { [[ "$TD_OUT" != *"gpasswd -d bob docker"* ]]; }
+t "issue #59: dry-run does not preview bob removal" no_bob_dry_removal
+
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=1
+GROUP_PRESENT=1
+USER_IN_GROUP=0
+APT_REPO_PRESENT=1
+MUTATED_USER_GROUP=1
+EOF
+OWN_TD_SUDO_USER=bob OWN_TD_DOCKER_MEMBERS="bob" own_teardown_run --yes
+t "issue #59: missing TARGET_USER exits 0 safely" assert_eq "0" "$TD_RC"
+t "issue #59: missing TARGET_USER preserves membership" no_any_gpasswd
+t "issue #59: missing TARGET_USER mentions TARGET_USER" assert_contains "$TD_OUT" "TARGET_USER"
+t "issue #59: missing TARGET_USER reports preservation" \
+  assert_contains "$TD_OUT" "Preserving docker group membership"
+
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=completed
+DOCKER_CE_PRESENT=1
+GROUP_PRESENT=1
+USER_IN_GROUP=0
+APT_REPO_PRESENT=1
+MUTATED_USER_GROUP=1
+TARGET_USER=-bad;user
+EOF
+OWN_TD_SUDO_USER=bob OWN_TD_DOCKER_MEMBERS="bob" own_teardown_run --yes
+t "issue #59: invalid TARGET_USER exits 0 safely" assert_eq "0" "$TD_RC"
+t "issue #59: invalid TARGET_USER preserves membership" no_any_gpasswd
+t "issue #59: invalid TARGET_USER reports invalid TARGET_USER" \
+  assert_contains "$TD_OUT" "invalid TARGET_USER"
+t "issue #59: invalid TARGET_USER reports preservation" \
+  assert_contains "$TD_OUT" "Preserving docker group membership"
+
+printf 'GARBAGE=1\n' > "$OWNERSHIP"
+OWN_TD_SUDO_USER=bob OWN_TD_DOCKER_MEMBERS="bob" own_teardown_run --yes
+t "issue #59: corrupt ownership exits 0 safely" assert_eq "0" "$TD_RC"
+t "issue #59: corrupt ownership preserves membership" no_any_gpasswd
+t "issue #59: corrupt ownership reports corrupt state" assert_contains "$TD_OUT" "corrupt"
+"$REAL_RM" -f "$OWNERSHIP"
 
 suite_done "ownership"

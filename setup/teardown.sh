@@ -125,6 +125,14 @@ MUTATED_PACKAGES=""
 MUTATED_SERVICE=""
 MUTATED_GROUP=""
 MUTATED_USER_GROUP=""
+RECORDED_TARGET_USER=""
+GROUP_MEMBER_USER=""
+GROUP_MEMBER_SKIP_REASON=""
+
+kit_valid_username() {
+  local user="$1"
+  [[ -n "$user" && "${#user}" -le 32 && "$user" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]]
+}
 
 if [[ -f "$OWNERSHIP" ]]; then
   recognized=0
@@ -153,6 +161,7 @@ if [[ -f "$OWNERSHIP" ]]; then
       MUTATED_SERVICE)             MUTATED_SERVICE="$val" ;;
       MUTATED_GROUP)               MUTATED_GROUP="$val" ;;
       MUTATED_USER_GROUP)          MUTATED_USER_GROUP="$val" ;;
+      TARGET_USER)                 RECORDED_TARGET_USER="$val" ;;
     esac
   done < "$OWNERSHIP"
   if [[ "$recognized" == 1 && ( "$OWNERSHIP_VER" == "1" || "$OWNERSHIP_VER" == "2" || -z "$OWNERSHIP_VER" ) ]]; then
@@ -190,7 +199,24 @@ if [[ "$OWNERSHIP_STATE" == "known" ]]; then
   fi
 
   if [[ "$USER_IN_GROUP" != 1 ]] && { [[ "$is_partial" == 0 ]] || [[ "$MUTATED_USER_GROUP" == 1 ]]; }; then
-    OWN_USER=1
+    if [[ -z "$RECORDED_TARGET_USER" ]]; then
+      GROUP_MEMBER_SKIP_REASON="missing TARGET_USER in ownership record"
+    elif ! kit_valid_username "$RECORDED_TARGET_USER"; then
+      GROUP_MEMBER_SKIP_REASON="invalid TARGET_USER '$RECORDED_TARGET_USER' in ownership record"
+    else
+      OWN_USER=1
+      GROUP_MEMBER_USER="$RECORDED_TARGET_USER"
+    fi
+    if [[ -n "$GROUP_MEMBER_SKIP_REASON" ]]; then
+      if [[ "$FORCE_LEGACY" == "1" ]] && kit_valid_username "$TARGET_USER"; then
+        warn "Ownership record has $GROUP_MEMBER_SKIP_REASON ($OWNERSHIP) — LEGACY FORCE REVERSAL enabled via --force-legacy, targeting caller '$TARGET_USER'"
+        OWN_USER=1
+        GROUP_MEMBER_USER="$TARGET_USER"
+        GROUP_MEMBER_SKIP_REASON=""
+      else
+        warn "Preserving docker group membership: $GROUP_MEMBER_SKIP_REASON ($OWNERSHIP)"
+      fi
+    fi
   fi
 
   if [[ "$is_partial" == 0 || "$MUTATED_APT_REPO" == 1 ]]; then
@@ -200,7 +226,13 @@ if [[ "$OWNERSHIP_STATE" == "known" ]]; then
 else
   if [[ "$FORCE_LEGACY" == "1" ]]; then
     warn "Ownership state is $OWNERSHIP_STATE ($OWNERSHIP) — LEGACY FORCE REVERSAL enabled via --force-legacy"
-    OWN_DOCKER_CE=1; OWN_SERVICE=1; OWN_GROUP=1; OWN_USER=1; OWN_APT_LIST=1; OWN_APT_KEYRING=1
+    OWN_DOCKER_CE=1; OWN_SERVICE=1; OWN_GROUP=1; OWN_APT_LIST=1; OWN_APT_KEYRING=1
+    if kit_valid_username "$TARGET_USER"; then
+      OWN_USER=1
+      GROUP_MEMBER_USER="$TARGET_USER"
+    else
+      warn "Preserving docker group membership: invalid caller username '$TARGET_USER'"
+    fi
     TARGET_PKGS=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
   else
     warn "No valid ownership record at $OWNERSHIP (state: $OWNERSHIP_STATE) — unknown system resources preserved; cleaning kit-namespaced artifacts only (pass --force-legacy to reverse all)"
@@ -220,11 +252,18 @@ plan="teardown plan (user: $TARGET_USER, ownership: $OWNERSHIP_STATE${SETUP_STAT
 if [[ "$FORCE_LEGACY" == "1" && "$OWNERSHIP_STATE" != "known" ]]; then
   plan+=$'\n'"  - LEGACY FORCE REVERSAL (--force-legacy): reversing system packages, group, and service without ownership record"
 fi
+if [[ "$OWN_USER" == 1 ]]; then
+  group_plan="remove $GROUP_MEMBER_USER from docker, delete the group (only if kit-owned)"
+elif [[ -n "$GROUP_MEMBER_SKIP_REASON" ]]; then
+  group_plan="preserve docker group membership ($GROUP_MEMBER_SKIP_REASON), delete the group (only if kit-owned)"
+else
+  group_plan="remove $TARGET_USER from docker, delete the group (only if kit-owned)"
+fi
 plan+=$'\n'"  - containers: compose down for cache-stack (registry + mirror)
   - docker: remove context 'kit-engine'
   - bridge: remove kit-tcp.conf drop-in + Windows 'kit-wsl' context (if present)
   - systemd: disable docker + docker.socket (only if kit-owned)
-  - group: remove $TARGET_USER from docker, delete the group (only if kit-owned)
+  - group: $group_plan
   - apt: purge kit-installed docker packages (only if kit-owned)
   - files: remove $APT_LIST + $APT_KEYRING (only if kit-owned and unmodified)"
 if [[ "$PURGE_DATA" == "1" ]]; then
@@ -316,15 +355,15 @@ fi
 if [[ "$OWN_USER" == 1 ]]; then
   user_in_group_now=1
   if command -v id >/dev/null 2>&1; then
-    groups_now="$(id -nG "$TARGET_USER" 2>/dev/null || true)"
+    groups_now="$(id -nG "$GROUP_MEMBER_USER" 2>/dev/null || true)"
     if [[ -n "$groups_now" && " $groups_now " != *" docker "* ]]; then
       user_in_group_now=0
     fi
   fi
   if [[ "$user_in_group_now" == 1 ]]; then
-    kit_run sudo gpasswd -d "$TARGET_USER" docker || record_failure "group:membership"
+    kit_run sudo gpasswd -d "$GROUP_MEMBER_USER" docker || record_failure "group:membership"
   else
-    info "User '$TARGET_USER' already absent from docker group"
+    info "User '$GROUP_MEMBER_USER' already absent from docker group"
   fi
 fi
 
