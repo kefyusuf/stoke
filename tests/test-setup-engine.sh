@@ -70,7 +70,19 @@ printf '%s\n' "tee \$*" >> "\$STUB_LOG"
 exec "$REAL_TEE" "\$@"
 EOF
   "$REAL_CHMOD" +x "$SB_BIN/tee"
-  stub_cmd dpkg 'amd64'
+  cat > "$SB_BIN/mktemp" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "mktemp \$*" >> "\$STUB_LOG"
+exec "$REAL_MKTEMP" "\$@"
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/mktemp"
+  cat > "$SB_BIN/rm" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "rm \$*" >> "\$STUB_LOG"
+exec "$REAL_RM" "\$@"
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/rm"
+  stub_cmd dpkg 'amd64' "${KIT_DPKG_RC-0}"
   stub_cmd systemctl "${KIT_SYSTEMCTL_OUT-running}" "${KIT_SYSTEMCTL_RC-0}"
   stub_cmd groupadd ''
   stub_cmd usermod ''
@@ -92,6 +104,7 @@ VERSION_CODENAME=jammy}" > "$OSREL"
                    export KIT_APT_KEYRING="${SB_BIN%/bin}/docker.asc"
                    export KIT_WSL_CONF="$WSLCONF"
                    if [[ -n "${KIT_RUN_CWD:-}" ]]; then cd "$KIT_RUN_CWD" || exit; fi
+                   if [[ -n "${KIT_TEST_TMPDIR:-}" ]]; then export TMPDIR="$KIT_TEST_TMPDIR"; fi
                    if [[ -n "${envspec:-}" ]]; then export "${envspec%%=*}"="${envspec#*=}"; fi
                    bash "$ENGINE" "$@" </dev/null ) 2>&1 3>&1 )"
   ENGINE_RC=$?
@@ -264,5 +277,56 @@ EOF
                    export KIT_WSL_CONF="${SB_BIN%/bin}/wsl.conf"
                    printf 'y\n' | bash "$ENGINE" ) 2>&1 3>&1 )"
 t "piped 'y' consents and completes" assert_contains "$engine_out_y" "Setup complete"
+
+# --- Issue #57: dry-run exit cleanup is strictly read-only ---
+
+dry_tmp="$("$REAL_MKTEMP" -d)"
+mkdir -p "$dry_tmp/kit-engine-dry-run"
+printf 'keep\n' > "$dry_tmp/kit-engine-dry-run/keep.txt"
+KIT_TEST_TMPDIR="$dry_tmp" engine_run "KIT_DRY_RUN=1"
+t "issue #57: dry-run exits 0 with pre-existing dry-run dir" assert_eq "0" "$ENGINE_RC"
+t "issue #57: dry-run preview path uses TMPDIR staging path" \
+  assert_contains "$ENGINE_OUT" "$dry_tmp/kit-engine-dry-run/docker.asc"
+t "issue #57: dry-run preserves pre-existing staging file" \
+  bash -c '[[ -f "$1" && "$(cat "$1")" == "keep" ]]' _ "$dry_tmp/kit-engine-dry-run/keep.txt"
+t "issue #57: dry-run invokes rm zero times" \
+  assert_eq "0" "$(grep -c '^rm ' <<<"$(sandbox_calls)" || true)"
+t "issue #57: dry-run invokes mktemp zero times" \
+  assert_eq "0" "$(grep -c '^mktemp ' <<<"$(sandbox_calls)" || true)"
+t "issue #57: dry-run does not create state dir" \
+  bash -c '[[ ! -e "$1" ]]' _ "${SB_BIN%/bin}/state"
+"$REAL_RM" -rf "$dry_tmp"
+
+dry_tmp="$("$REAL_MKTEMP" -d)"
+mkdir -p "$dry_tmp/kit-engine-dry-run"
+printf 'keep\n' > "$dry_tmp/kit-engine-dry-run/keep.txt"
+KIT_DPKG_RC=1
+KIT_TEST_TMPDIR="$dry_tmp" engine_run "KIT_DRY_RUN=1"
+unset KIT_DPKG_RC
+t "issue #57: failing dry-run exits non-zero" \
+  bash -c '[[ "$1" -ne 0 ]]' _ "$ENGINE_RC"
+t "issue #57: failing dry-run preserves pre-existing staging file" \
+  bash -c '[[ -f "$1" ]]' _ "$dry_tmp/kit-engine-dry-run/keep.txt"
+t "issue #57: failing dry-run invokes rm zero times" \
+  assert_eq "0" "$(grep -c '^rm ' <<<"$(sandbox_calls)" || true)"
+"$REAL_RM" -rf "$dry_tmp"
+
+real_tmp="$("$REAL_MKTEMP" -d)"
+KIT_TEST_TMPDIR="$real_tmp" engine_run "KIT_YES=1"
+t "issue #57: consented run exits 0" assert_eq "0" "$ENGINE_RC"
+t "issue #57: consented run invokes mktemp once" \
+  assert_eq "1" "$(grep -c '^mktemp ' <<<"$(sandbox_calls)" || true)"
+t "issue #57: consented run cleans up staging dir on success" \
+  bash -c '[[ -z "$(ls -A "$1")" ]]' _ "$real_tmp"
+
+KIT_GPG_OUT="fpr:::::::::0000000000000000000000000000000000000000:"
+KIT_TEST_TMPDIR="$real_tmp" engine_run "KIT_YES=1"
+unset KIT_GPG_OUT
+t "issue #57: consented GPG mismatch exits 1" assert_eq "1" "$ENGINE_RC"
+t "issue #57: consented GPG mismatch invoked mktemp once" \
+  assert_eq "1" "$(grep -c '^mktemp ' <<<"$(sandbox_calls)" || true)"
+t "issue #57: consented run cleans up staging dir on failure" \
+  bash -c '[[ -z "$(ls -A "$1")" ]]' _ "$real_tmp"
+"$REAL_RM" -rf "$real_tmp"
 
 suite_done "setup-engine"

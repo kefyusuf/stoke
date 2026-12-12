@@ -124,9 +124,19 @@ MUTATED_APT_REPO=""
 MUTATED_APT_LIST=""
 MUTATED_APT_KEYRING=""
 MUTATED_PACKAGES=""
+PACKAGES_INTENT=""
+PACKAGES_STATE=""
 MUTATED_SERVICE=""
 MUTATED_GROUP=""
 MUTATED_USER_GROUP=""
+RECORDED_TARGET_USER=""
+GROUP_MEMBER_USER=""
+GROUP_MEMBER_SKIP_REASON=""
+
+kit_valid_username() {
+  local user="$1"
+  [[ -n "$user" && "${#user}" -le 32 && "$user" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*\$?$ ]]
+}
 
 if [[ -f "$OWNERSHIP" ]]; then
   recognized=0
@@ -154,9 +164,12 @@ if [[ -f "$OWNERSHIP" ]]; then
       MUTATED_APT_LIST)            MUTATED_APT_LIST="$val" ;;
       MUTATED_APT_KEYRING)         MUTATED_APT_KEYRING="$val" ;;
       MUTATED_PACKAGES)            MUTATED_PACKAGES="$val" ;;
+      PACKAGES_INTENT)             PACKAGES_INTENT="$val" ;;
+      PACKAGES_STATE)              PACKAGES_STATE="$val" ;;
       MUTATED_SERVICE)             MUTATED_SERVICE="$val" ;;
       MUTATED_GROUP)               MUTATED_GROUP="$val" ;;
       MUTATED_USER_GROUP)          MUTATED_USER_GROUP="$val" ;;
+      TARGET_USER)                 RECORDED_TARGET_USER="$val" ;;
     esac
   done < "$OWNERSHIP"
   if [[ "$recognized" == 1 && ( "$OWNERSHIP_VER" == "1" || "$OWNERSHIP_VER" == "2" || -z "$OWNERSHIP_VER" ) ]]; then
@@ -168,6 +181,13 @@ fi
 
 OWN_DOCKER_CE=0; OWN_SERVICE=0; OWN_GROUP=0; OWN_USER=0; OWN_APT_LIST=0; OWN_APT_KEYRING=0
 TARGET_PKGS=()
+AMBIGUOUS_STATE=0
+AMBIGUOUS_REASONS=()
+record_ambiguous() {
+  warn "Ambiguous ownership state ($1) — preserving affected resources and retaining $OWNERSHIP for recovery"
+  AMBIGUOUS_STATE=$((AMBIGUOUS_STATE + 1))
+  AMBIGUOUS_REASONS+=("$1")
+}
 
 if [[ "$OWNERSHIP_STATE" == "known" ]]; then
   [[ -n "$SETUP_STATE" ]] || SETUP_STATE="completed"
@@ -176,13 +196,44 @@ if [[ "$OWNERSHIP_STATE" == "known" ]]; then
     is_partial=1
   fi
 
-  if [[ "$DOCKER_CE_PRESENT" != 1 ]] && { [[ "$is_partial" == 0 ]] || [[ "$MUTATED_PACKAGES" == 1 ]]; }; then
-    OWN_DOCKER_CE=1
-    [[ "${PKG_DOCKER_CE_PRESENT:-0}" != 1 ]]      && TARGET_PKGS+=("docker-ce")
-    [[ "${PKG_DOCKER_CE_CLI_PRESENT:-0}" != 1 ]]  && TARGET_PKGS+=("docker-ce-cli")
-    [[ "${PKG_CONTAINERD_IO_PRESENT:-0}" != 1 ]]  && TARGET_PKGS+=("containerd.io")
-    [[ "${PKG_DOCKER_BUILDX_PRESENT:-0}" != 1 ]]  && TARGET_PKGS+=("docker-buildx-plugin")
-    [[ "${PKG_DOCKER_COMPOSE_PRESENT:-0}" != 1 ]] && TARGET_PKGS+=("docker-compose-plugin")
+  pkg_reversal_needed=0
+  if [[ "$DOCKER_CE_PRESENT" != 1 ]]; then
+    if [[ "$is_partial" == 0 ]]; then
+      pkg_reversal_needed=1
+    elif [[ "$MUTATED_PACKAGES" == 1 ]] || [[ "$PACKAGES_INTENT" == 1 && "$PACKAGES_STATE" != "clean" ]]; then
+      pkg_reversal_needed=1
+    fi
+  fi
+  if [[ "$pkg_reversal_needed" == 1 ]]; then
+    if [[ "$is_partial" == 1 && "$PACKAGES_STATE" == "ambiguous" && "$FORCE_LEGACY" != "1" ]]; then
+      record_ambiguous "packages:setup-ambiguous"
+    else
+      OWN_DOCKER_CE=1
+      pkg_pairs=(
+        "docker-ce:$PKG_DOCKER_CE_PRESENT"
+        "docker-ce-cli:$PKG_DOCKER_CE_CLI_PRESENT"
+        "containerd.io:$PKG_CONTAINERD_IO_PRESENT"
+        "docker-buildx-plugin:$PKG_DOCKER_BUILDX_PRESENT"
+        "docker-compose-plugin:$PKG_DOCKER_COMPOSE_PRESENT"
+      )
+      for pair in "${pkg_pairs[@]}"; do
+        pkg_name="${pair%%:*}"
+        pkg_pre="${pair#*:}"
+        if [[ "$is_partial" == 1 ]]; then
+          if [[ "$pkg_pre" == "0" ]]; then
+            TARGET_PKGS+=("$pkg_name")
+          elif [[ "$pkg_pre" != "1" ]]; then
+            if [[ "$FORCE_LEGACY" == "1" ]]; then
+              TARGET_PKGS+=("$pkg_name")
+            else
+              record_ambiguous "pkg-snapshot:$pkg_name"
+            fi
+          fi
+        else
+          [[ "${pkg_pre:-0}" != 1 ]] && TARGET_PKGS+=("$pkg_name")
+        fi
+      done
+    fi
   fi
 
   if [[ "${SERVICE_DOCKER_ENABLED:-$DOCKER_CE_PRESENT}" != 1 ]] && { [[ "$is_partial" == 0 ]] || [[ "$MUTATED_SERVICE" == 1 ]]; }; then
@@ -194,7 +245,24 @@ if [[ "$OWNERSHIP_STATE" == "known" ]]; then
   fi
 
   if [[ "$USER_IN_GROUP" != 1 ]] && { [[ "$is_partial" == 0 ]] || [[ "$MUTATED_USER_GROUP" == 1 ]]; }; then
-    OWN_USER=1
+    if [[ -z "$RECORDED_TARGET_USER" ]]; then
+      GROUP_MEMBER_SKIP_REASON="missing TARGET_USER in ownership record"
+    elif ! kit_valid_username "$RECORDED_TARGET_USER"; then
+      GROUP_MEMBER_SKIP_REASON="invalid TARGET_USER '$RECORDED_TARGET_USER' in ownership record"
+    else
+      OWN_USER=1
+      GROUP_MEMBER_USER="$RECORDED_TARGET_USER"
+    fi
+    if [[ -n "$GROUP_MEMBER_SKIP_REASON" ]]; then
+      if [[ "$FORCE_LEGACY" == "1" ]] && kit_valid_username "$TARGET_USER"; then
+        warn "Ownership record has $GROUP_MEMBER_SKIP_REASON ($OWNERSHIP) — LEGACY FORCE REVERSAL enabled via --force-legacy, targeting caller '$TARGET_USER'"
+        OWN_USER=1
+        GROUP_MEMBER_USER="$TARGET_USER"
+        GROUP_MEMBER_SKIP_REASON=""
+      else
+        warn "Preserving docker group membership: $GROUP_MEMBER_SKIP_REASON ($OWNERSHIP)"
+      fi
+    fi
   fi
 
   if [[ "$is_partial" == 0 || "${MUTATED_APT_LIST:-$MUTATED_APT_REPO}" == 1 ]]; then
@@ -206,7 +274,13 @@ if [[ "$OWNERSHIP_STATE" == "known" ]]; then
 else
   if [[ "$FORCE_LEGACY" == "1" ]]; then
     warn "Ownership state is $OWNERSHIP_STATE ($OWNERSHIP) — LEGACY FORCE REVERSAL enabled via --force-legacy"
-    OWN_DOCKER_CE=1; OWN_SERVICE=1; OWN_GROUP=1; OWN_USER=1; OWN_APT_LIST=1; OWN_APT_KEYRING=1
+    OWN_DOCKER_CE=1; OWN_SERVICE=1; OWN_GROUP=1; OWN_APT_LIST=1; OWN_APT_KEYRING=1
+    if kit_valid_username "$TARGET_USER"; then
+      OWN_USER=1
+      GROUP_MEMBER_USER="$TARGET_USER"
+    else
+      warn "Preserving docker group membership: invalid caller username '$TARGET_USER'"
+    fi
     TARGET_PKGS=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
   else
     warn "No valid ownership record at $OWNERSHIP (state: $OWNERSHIP_STATE) — unknown system resources preserved; cleaning kit-namespaced artifacts only (pass --force-legacy to reverse all)"
@@ -226,11 +300,18 @@ plan="teardown plan (user: $TARGET_USER, ownership: $OWNERSHIP_STATE${SETUP_STAT
 if [[ "$FORCE_LEGACY" == "1" && "$OWNERSHIP_STATE" != "known" ]]; then
   plan+=$'\n'"  - LEGACY FORCE REVERSAL (--force-legacy): reversing system packages, group, and service without ownership record"
 fi
+if [[ "$OWN_USER" == 1 ]]; then
+  group_plan="remove $GROUP_MEMBER_USER from docker, delete the group (only if kit-owned)"
+elif [[ -n "$GROUP_MEMBER_SKIP_REASON" ]]; then
+  group_plan="preserve docker group membership ($GROUP_MEMBER_SKIP_REASON), delete the group (only if kit-owned)"
+else
+  group_plan="remove $TARGET_USER from docker, delete the group (only if kit-owned)"
+fi
 plan+=$'\n'"  - containers: compose down for cache-stack (registry + mirror)
   - docker: remove context 'kit-engine'
   - bridge: remove kit-tcp.conf drop-in + Windows 'kit-wsl' context (if present)
   - systemd: disable docker + docker.socket (only if kit-owned)
-  - group: remove $TARGET_USER from docker, delete the group (only if kit-owned)
+  - group: $group_plan
   - apt: purge kit-installed docker packages (only if kit-owned)
   - files: remove $APT_LIST + $APT_KEYRING (only if kit-owned and unmodified)"
 if [[ "$PURGE_DATA" == "1" ]]; then
@@ -259,8 +340,29 @@ record_failure() {
   FAILED_STEPS+=("$1")
 }
 
-kit_pkg_present_now() {
-  [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *"install ok installed"* ]]
+kit_pkg_state() {
+  local pkg="$1" out rc
+  if ! command -v dpkg-query >/dev/null 2>&1; then
+    printf 'unknown\n'
+    return 0
+  fi
+  if out="$(dpkg-query -W -f='${Status}' "$pkg" 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    case "$out" in
+      ""|*"not-installed") printf 'absent\n' ;;
+      *"installed"*|*"unpacked"*|*"half-configured"*|*"triggers-"*|*"config-files"*)
+        printf 'present\n' ;;
+      *) printf 'unknown\n' ;;
+    esac
+  elif [[ "$rc" -eq 1 && ( -z "$out" || "$out" == *"no packages found"* ) ]]; then
+    printf 'absent\n'
+  else
+    printf 'unknown\n'
+  fi
 }
 
 kit_file_unmodified() {
@@ -322,15 +424,15 @@ fi
 if [[ "$OWN_USER" == 1 ]]; then
   user_in_group_now=1
   if command -v id >/dev/null 2>&1; then
-    groups_now="$(id -nG "$TARGET_USER" 2>/dev/null || true)"
+    groups_now="$(id -nG "$GROUP_MEMBER_USER" 2>/dev/null || true)"
     if [[ -n "$groups_now" && " $groups_now " != *" docker "* ]]; then
       user_in_group_now=0
     fi
   fi
   if [[ "$user_in_group_now" == 1 ]]; then
-    kit_run sudo gpasswd -d "$TARGET_USER" docker || record_failure "group:membership"
+    kit_run sudo gpasswd -d "$GROUP_MEMBER_USER" docker || record_failure "group:membership"
   else
-    info "User '$TARGET_USER' already absent from docker group"
+    info "User '$GROUP_MEMBER_USER' already absent from docker group"
   fi
 fi
 
@@ -351,18 +453,26 @@ fi
 # 5. packages (only kit-installed subset)
 if [[ "$OWN_DOCKER_CE" == 1 && ${#TARGET_PKGS[@]} -gt 0 ]]; then
   pkgs_to_purge=()
-  if command -v dpkg-query >/dev/null 2>&1; then
-    for p in "${TARGET_PKGS[@]}"; do
-      if kit_pkg_present_now "$p"; then
+  for p in "${TARGET_PKGS[@]}"; do
+    pkg_st="$(kit_pkg_state "$p")"
+    case "$pkg_st" in
+      present)
         pkgs_to_purge+=("$p")
-      fi
-    done
-  else
-    pkgs_to_purge=("${TARGET_PKGS[@]}")
-  fi
+        ;;
+      absent)
+        ;;
+      *)
+        if [[ "$FORCE_LEGACY" == "1" ]]; then
+          pkgs_to_purge+=("$p")
+        else
+          record_ambiguous "pkg-live:$p"
+        fi
+        ;;
+    esac
+  done
   if [[ ${#pkgs_to_purge[@]} -gt 0 ]]; then
     kit_run sudo apt-get purge -y "${pkgs_to_purge[@]}" || record_failure "apt:purge"
-  else
+  elif [[ "$AMBIGUOUS_STATE" == 0 ]]; then
     info "Kit-installed Docker packages already absent - skipping purge"
   fi
 elif [[ "$OWNERSHIP_STATE" == "known" && "$DOCKER_CE_PRESENT" == 1 ]]; then
@@ -479,8 +589,13 @@ if [[ "$FAILURES" -gt 0 ]]; then
   exit 1
 fi
 
-if [[ "$SKIPPED_EXTERNAL" -gt 0 ]]; then
-  warn "Teardown preserved $SKIPPED_EXTERNAL externally modified resource(s); ownership record retained at $OWNERSHIP."
+if [[ "$SKIPPED_EXTERNAL" -gt 0 || "$AMBIGUOUS_STATE" -gt 0 ]]; then
+  if [[ "$SKIPPED_EXTERNAL" -gt 0 ]]; then
+    warn "Teardown preserved $SKIPPED_EXTERNAL externally modified resource(s); ownership record retained at $OWNERSHIP."
+  fi
+  if [[ "$AMBIGUOUS_STATE" -gt 0 ]]; then
+    warn "Teardown encountered $AMBIGUOUS_STATE ambiguous resource state(s) (${AMBIGUOUS_REASONS[*]}); ownership record retained at $OWNERSHIP for recovery."
+  fi
   exit 0
 fi
 
