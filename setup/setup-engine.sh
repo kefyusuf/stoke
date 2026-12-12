@@ -117,6 +117,31 @@ kit_sha256() {
   fi
 }
 
+kit_gpg_fpr() {
+  local file="$1"
+  [[ -f "$file" && -r "$file" ]] || return 0
+  command -v gpg >/dev/null 2>&1 || return 0
+  gpg --batch --show-keys --with-colons "$file" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }' | tr '[:lower:]' '[:upper:]'
+}
+
+kit_apt_list_compatible() {
+  local file="$1" arch="$2" repo_path="$3" codename="$4" keyring="$5"
+  [[ -f "$file" && -r "$file" ]] || return 1
+  local want1 want2 line trimmed active=0
+  want1="deb [arch=$arch signed-by=$keyring] https://download.docker.com/$repo_path $codename stable"
+  want2="deb [signed-by=$keyring arch=$arch] https://download.docker.com/$repo_path $codename stable"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    trimmed="$(printf '%s' "$line" | awk '{$1=$1; print}')"
+    [[ -z "$trimmed" || "$trimmed" == \#* ]] && continue
+    active=$((active + 1))
+    if [[ "$trimmed" != "$want1" && "$trimmed" != "$want2" ]]; then
+      return 1
+    fi
+  done < "$file"
+  [[ "$active" -eq 1 ]]
+}
+
 PKG_DOCKER_CE_PRESENT=0; kit_pkg_installed docker-ce && PKG_DOCKER_CE_PRESENT=1
 PKG_DOCKER_CE_CLI_PRESENT=0; kit_pkg_installed docker-ce-cli && PKG_DOCKER_CE_CLI_PRESENT=1
 PKG_CONTAINERD_IO_PRESENT=0; kit_pkg_installed containerd.io && PKG_CONTAINERD_IO_PRESENT=1
@@ -133,8 +158,8 @@ GROUP_PRESENT=0; getent group docker >/dev/null 2>&1 && GROUP_PRESENT=1
 USER_IN_GROUP=0
 [[ " $(id -nG "$TARGET_USER" 2>/dev/null || true) " == *" docker "* ]] && USER_IN_GROUP=1
 
-APT_LIST_PRESENT=0; [[ -f "$APT_LIST" ]] && APT_LIST_PRESENT=1
-APT_KEYRING_PRESENT=0; [[ -f "$APT_KEYRING" ]] && APT_KEYRING_PRESENT=1
+APT_LIST_PRESENT=0; [[ -e "$APT_LIST" ]] && APT_LIST_PRESENT=1
+APT_KEYRING_PRESENT=0; [[ -e "$APT_KEYRING" ]] && APT_KEYRING_PRESENT=1
 APT_REPO_PRESENT=0
 [[ "$APT_LIST_PRESENT" == 1 || "$APT_KEYRING_PRESENT" == 1 ]] && APT_REPO_PRESENT=1
 
@@ -151,6 +176,8 @@ WSLCONF_SYSTEMD=0; kit_wslconf_has_systemd && WSLCONF_SYSTEMD=1
 
 # Progress flags for the current/resumed installation.
 MUTATED_APT_REPO=0
+MUTATED_APT_LIST=0
+MUTATED_APT_KEYRING=0
 MUTATED_PACKAGES=0
 MUTATED_WSLCONF=0
 MUTATED_SERVICE=0
@@ -192,6 +219,8 @@ if [[ -f "$OWNERSHIP" ]]; then
         WSLCONF_SYSTEMD)             WSLCONF_SYSTEMD="$v" ;;
         TARGET_USER)                 TARGET_USER="$v" ;;
         MUTATED_APT_REPO)            MUTATED_APT_REPO="$v" ;;
+        MUTATED_APT_LIST)            MUTATED_APT_LIST="$v" ;;
+        MUTATED_APT_KEYRING)         MUTATED_APT_KEYRING="$v" ;;
         MUTATED_PACKAGES)            MUTATED_PACKAGES="$v" ;;
         MUTATED_WSLCONF)             MUTATED_WSLCONF="$v" ;;
         MUTATED_SERVICE)             MUTATED_SERVICE="$v" ;;
@@ -232,6 +261,8 @@ LEGACY_PRESENT=$LEGACY_PRESENT
 WSLCONF_SYSTEMD=$WSLCONF_SYSTEMD
 TARGET_USER=$TARGET_USER
 MUTATED_APT_REPO=$MUTATED_APT_REPO
+MUTATED_APT_LIST=$MUTATED_APT_LIST
+MUTATED_APT_KEYRING=$MUTATED_APT_KEYRING
 MUTATED_PACKAGES=$MUTATED_PACKAGES
 MUTATED_WSLCONF=$MUTATED_WSLCONF
 MUTATED_SERVICE=$MUTATED_SERVICE
@@ -291,37 +322,79 @@ fi
 if [[ "$DOCKER_CE_PRESENT" == 1 ]]; then
   info "Existing Docker Engine detected - reusing it (no package changes)"
 else
+  want_fpr="$(printf '%s' "$DOCKER_GPG_FPR" | tr '[:lower:]' '[:upper:]')"
+  if [[ -e "$APT_LIST" ]]; then
+    apt_arch="$(dpkg --print-architecture)"
+    if ! kit_apt_list_compatible "$APT_LIST" "$apt_arch" "$DOCKER_REPO_PATH" "$VERSION_CODENAME" "$APT_KEYRING"; then
+      warn "Pre-existing APT list ($APT_LIST) differs from expected Docker repository ($DOCKER_REPO_PATH $VERSION_CODENAME) - refusing to overwrite. Remove or align it and re-run."
+      exit 1
+    fi
+  fi
+  if [[ -e "$APT_KEYRING" ]] && command -v gpg >/dev/null 2>&1; then
+    existing_fpr="$(kit_gpg_fpr "$APT_KEYRING")"
+    if [[ "$existing_fpr" != "$want_fpr" ]]; then
+      warn "Pre-existing APT keyring ($APT_KEYRING) does not match expected Docker GPG fingerprint ($want_fpr, got ${existing_fpr:-none}) - refusing to overwrite. Remove or align it and re-run."
+      exit 1
+    fi
+  fi
+
   info "Installing prerequisites"
   kit_run sudo apt-get update
   kit_run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg
 
   info "Adding Docker's official apt repository ($ID / $VERSION_CODENAME)"
-  if kit_is_dry_run; then
-    stage_dir="/tmp/kit-engine-dry-run"
+  if [[ -e "$APT_KEYRING" ]]; then
+    if ! kit_is_dry_run; then
+      existing_fpr="$(kit_gpg_fpr "$APT_KEYRING")"
+      if [[ "$existing_fpr" != "$want_fpr" ]]; then
+        warn "Pre-existing APT keyring ($APT_KEYRING) does not match expected Docker GPG fingerprint ($want_fpr, got ${existing_fpr:-none}) - refusing to overwrite. Remove or align it and re-run."
+        exit 1
+      fi
+    fi
+    info "Existing Docker APT keyring ($APT_KEYRING) matches expected fingerprint - reusing it"
   else
-    stage_dir="$(mktemp -d)"
-  fi
-  stage_key="$stage_dir/docker.asc"
-  kit_run curl -fsSL "https://download.docker.com/$DOCKER_REPO_PATH/gpg" -o "$stage_key"
-  if ! kit_is_dry_run; then
-    got_fpr="$(gpg --batch --show-keys --with-colons "$stage_key" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }' | tr '[:lower:]' '[:upper:]')"
-    want_fpr="$(printf '%s' "$DOCKER_GPG_FPR" | tr '[:lower:]' '[:upper:]')"
-    if [[ "$got_fpr" != "$want_fpr" ]]; then
-      warn "Docker GPG key fingerprint mismatch: expected $want_fpr, got ${got_fpr:-none} - aborting."
-      exit 1
+    if kit_is_dry_run; then
+      stage_dir="/tmp/kit-engine-dry-run"
+    else
+      stage_dir="$(mktemp -d)"
+    fi
+    stage_key="$stage_dir/docker.asc"
+    kit_run curl -fsSL "https://download.docker.com/$DOCKER_REPO_PATH/gpg" -o "$stage_key"
+    if ! kit_is_dry_run; then
+      got_fpr="$(kit_gpg_fpr "$stage_key")"
+      if [[ "$got_fpr" != "$want_fpr" ]]; then
+        warn "Docker GPG key fingerprint mismatch: expected $want_fpr, got ${got_fpr:-none} - aborting."
+        exit 1
+      fi
+    fi
+    kit_run sudo install -m 0755 -d "$(dirname "$APT_KEYRING")"
+    kit_run sudo install -m 0644 "$stage_key" "${APT_KEYRING}.tmp"
+    kit_run sudo mv -f "${APT_KEYRING}.tmp" "$APT_KEYRING"
+    if ! kit_is_dry_run; then
+      MUTATED_APT_KEYRING=1
+      MUTATED_APT_REPO=1
+      APT_KEYRING_SHA256="$(kit_sha256 "$APT_KEYRING")"
     fi
   fi
-  kit_run sudo install -m 0755 -d "$(dirname "$APT_KEYRING")"
-  kit_run sudo install -m 0644 "$stage_key" "${APT_KEYRING}.tmp"
-  kit_run sudo mv -f "${APT_KEYRING}.tmp" "$APT_KEYRING"
-  sources_line="deb [arch=$(dpkg --print-architecture) signed-by=$APT_KEYRING] https://download.docker.com/$DOCKER_REPO_PATH $VERSION_CODENAME stable"
-  # Herestring (not `echo |`) on purpose: in dry-run the consumer side of
-  # kit_run does not read stdin, and a pipe producer would die of SIGPIPE.
-  kit_run sudo tee "$APT_LIST" > /dev/null <<< "$sources_line"
-  if ! kit_is_dry_run; then
-    MUTATED_APT_REPO=1
-    APT_LIST_SHA256="$(kit_sha256 "$APT_LIST")"
-    APT_KEYRING_SHA256="$(kit_sha256 "$APT_KEYRING")"
+
+  if [[ -e "$APT_LIST" ]]; then
+    info "Existing Docker APT list ($APT_LIST) matches expected repository - reusing it"
+  else
+    sources_line="deb [arch=$(dpkg --print-architecture) signed-by=$APT_KEYRING] https://download.docker.com/$DOCKER_REPO_PATH $VERSION_CODENAME stable"
+    if [[ ! -d "$(dirname "$APT_LIST")" ]]; then
+      kit_run sudo install -m 0755 -d "$(dirname "$APT_LIST")"
+    fi
+    # Herestring (not `echo |`) on purpose: in dry-run the consumer side of
+    # kit_run does not read stdin, and a pipe producer would die of SIGPIPE.
+    kit_run sudo tee "$APT_LIST" > /dev/null <<< "$sources_line"
+    if ! kit_is_dry_run; then
+      MUTATED_APT_LIST=1
+      MUTATED_APT_REPO=1
+      APT_LIST_SHA256="$(kit_sha256 "$APT_LIST")"
+    fi
+  fi
+
+  if ! kit_is_dry_run && [[ "$MUTATED_APT_REPO" == 1 ]]; then
     write_ownership_manifest "in_progress"
   fi
 

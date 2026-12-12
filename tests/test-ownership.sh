@@ -337,4 +337,214 @@ no_groupdel_subset() { [[ "$(sandbox_calls)" != *"groupdel"* ]]; }
 t "subset ownership preserves pre-existing docker group" no_groupdel_subset
 t "subset ownership removes kit-added user membership" assert_contains "$(sandbox_calls)" "gpasswd -d"
 
+# --- Issue #56: preserve pre-existing Docker APT config & mixed ownership -------
+
+p56_setup_sandbox() {
+  sandbox_new
+  sandbox_path
+  stub_cmd uname "$WSL2_REL"
+  sudo_stub
+  stub_cmd apt-get ''
+  cat > "$SB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "curl $*" >> "$STUB_LOG"
+out=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$a"; break; fi
+  prev="$a"
+done
+if [[ -n "$out" ]]; then printf 'VALID_KEY\n' > "$out"; fi
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/curl"
+  cat > "$SB_BIN/gpg" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "gpg \$*" >> "\$STUB_LOG"
+target="\${*: -1}"
+if [[ -f "\$target" ]] && grep -q 'VALID_KEY' "\$target"; then
+  printf '%s\n' "$VALID_GPG_FPR"
+elif [[ -f "\$target" ]] && grep -q 'OTHER_KEY' "\$target"; then
+  printf '%s\n' "fpr:::::::::1111111111111111111111111111111111111111:"
+fi
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/gpg"
+  cat > "$SB_BIN/install" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "install \$*" >> "\$STUB_LOG"
+exec "$REAL_INSTALL" "\$@"
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/install"
+  stub_cmd chmod ''
+  stub_cmd dpkg 'amd64'
+  stub_cmd systemctl 'running'
+  stub_cmd groupadd ''
+  stub_cmd usermod ''
+  cat > "$SB_BIN/tee" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "tee \$*" >> "\$STUB_LOG"
+exec "$REAL_TEE" "\$@"
+EOF
+  "$REAL_CHMOD" +x "$SB_BIN/tee"
+  stub_cmd dpkg-query '' 1
+  stub_cmd getent '' 1
+  stub_cmd id 'kitrunner'
+}
+
+p56_run_engine() {
+  local osrel="$1" aptdir="$2"
+  ENGINE_OUT="$( ( export KIT_OS_RELEASE_FILE="$osrel"
+                   export KIT_APT_LIST="$aptdir/docker.list"
+                   export KIT_APT_KEYRING="$aptdir/docker.asc"
+                   export KIT_WSL_CONF="$aptdir/wsl.conf"
+                   export SUDO_USER=kitrunner
+                   bash "$ENGINE" --yes </dev/null ) 2>&1 3>&1 )"
+  ENGINE_RC=$?
+}
+
+p56_osrel="$("$REAL_MKTEMP")"
+printf 'ID=ubuntu\nVERSION_CODENAME=jammy\n' > "$p56_osrel"
+
+# Case 1: Both pre-existing & compatible (APT_KEYRING + APT_LIST)
+"$REAL_RM" -f "$OWNERSHIP"
+p56_apt1="$("$REAL_MKTEMP" -d)"
+printf '# custom-keyring-header\nVALID_KEY\n' > "$p56_apt1/docker.asc"
+printf '# custom-list-header\ndeb [arch=amd64 signed-by=%s/docker.asc] https://download.docker.com/linux/ubuntu jammy stable\n' "$p56_apt1" > "$p56_apt1/docker.list"
+p56_setup_sandbox
+p56_run_engine "$p56_osrel" "$p56_apt1"
+t "issue #56 case 1: compatible pre-existing APT config exits 0" assert_eq "0" "$ENGINE_RC"
+t "issue #56 case 1: compatible pre-existing keyring skips curl" \
+  assert_eq "0" "$(grep -c '^curl ' <<<"$(sandbox_calls)" || true)"
+t "issue #56 case 1: compatible pre-existing list is not overwritten via tee" \
+  assert_eq "0" "$(grep -c "tee $p56_apt1/docker.list" <<<"$(sandbox_calls)" || true)"
+t "issue #56 case 1: pre-existing keyring content preserved" \
+  bash -c 'grep -q "# custom-keyring-header" "$1"' _ "$p56_apt1/docker.asc"
+t "issue #56 case 1: pre-existing list content preserved" \
+  bash -c 'grep -q "# custom-list-header" "$1"' _ "$p56_apt1/docker.list"
+t "issue #56 case 1: manifest records APT_LIST_PRESENT=1" manifest_has "APT_LIST_PRESENT=1"
+t "issue #56 case 1: manifest records APT_KEYRING_PRESENT=1" manifest_has "APT_KEYRING_PRESENT=1"
+t "issue #56 case 1: manifest records MUTATED_APT_REPO=0" manifest_has "MUTATED_APT_REPO=0"
+t "issue #56 case 1: manifest records MUTATED_APT_LIST=0" manifest_has "MUTATED_APT_LIST=0"
+t "issue #56 case 1: manifest records MUTATED_APT_KEYRING=0" manifest_has "MUTATED_APT_KEYRING=0"
+
+OWN_APT_LIST="$p56_apt1/docker.list" OWN_APT_KEYRING="$p56_apt1/docker.asc" own_teardown_run --yes
+t "issue #56 case 1: teardown exits 0" assert_eq "0" "$TD_RC"
+t "issue #56 case 1: teardown preserves pre-existing keyring" \
+  bash -c '[[ -f "$1" ]] && grep -q "# custom-keyring-header" "$1"' _ "$p56_apt1/docker.asc"
+t "issue #56 case 1: teardown preserves pre-existing list" \
+  bash -c '[[ -f "$1" ]] && grep -q "# custom-list-header" "$1"' _ "$p56_apt1/docker.list"
+t "issue #56 case 1: teardown purges docker-ce" \
+  assert_contains "$(sandbox_calls)" "apt-get purge -y docker-ce"
+t "issue #56 case 1: teardown removes ownership record" \
+  bash -c '[[ ! -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$p56_apt1"
+
+# Case 2: Mixed ownership A (pre-existing compatible APT_KEYRING, absent APT_LIST)
+"$REAL_RM" -f "$OWNERSHIP"
+p56_apt2="$("$REAL_MKTEMP" -d)"
+printf '# pre-keyring\nVALID_KEY\n' > "$p56_apt2/docker.asc"
+p56_setup_sandbox
+p56_run_engine "$p56_osrel" "$p56_apt2"
+t "issue #56 case 2: mixed A setup exits 0" assert_eq "0" "$ENGINE_RC"
+t "issue #56 case 2: mixed A skips curl for pre-existing keyring" \
+  assert_eq "0" "$(grep -c '^curl ' <<<"$(sandbox_calls)" || true)"
+t "issue #56 case 2: mixed A preserves pre-existing keyring" \
+  bash -c 'grep -q "# pre-keyring" "$1"' _ "$p56_apt2/docker.asc"
+t "issue #56 case 2: mixed A creates docker.list" \
+  bash -c '[[ -f "$1" ]] && grep -q "https://download.docker.com/linux/ubuntu jammy stable" "$1"' _ "$p56_apt2/docker.list"
+t "issue #56 case 2: manifest records APT_KEYRING_PRESENT=1" manifest_has "APT_KEYRING_PRESENT=1"
+t "issue #56 case 2: manifest records APT_LIST_PRESENT=0" manifest_has "APT_LIST_PRESENT=0"
+t "issue #56 case 2: manifest records MUTATED_APT_KEYRING=0" manifest_has "MUTATED_APT_KEYRING=0"
+t "issue #56 case 2: manifest records MUTATED_APT_LIST=1" manifest_has "MUTATED_APT_LIST=1"
+t "issue #56 case 2: manifest records MUTATED_APT_REPO=1" manifest_has "MUTATED_APT_REPO=1"
+
+OWN_APT_LIST="$p56_apt2/docker.list" OWN_APT_KEYRING="$p56_apt2/docker.asc" own_teardown_run --yes
+t "issue #56 case 2: mixed A teardown exits 0" assert_eq "0" "$TD_RC"
+t "issue #56 case 2: mixed A teardown removes Stoke-created docker.list" \
+  bash -c '[[ ! -e "$1" ]]' _ "$p56_apt2/docker.list"
+t "issue #56 case 2: mixed A teardown preserves pre-existing keyring" \
+  bash -c '[[ -f "$1" ]] && grep -q "# pre-keyring" "$1"' _ "$p56_apt2/docker.asc"
+"$REAL_RM" -rf "$p56_apt2"
+
+# Case 3: Mixed ownership B (pre-existing compatible APT_LIST, absent APT_KEYRING)
+"$REAL_RM" -f "$OWNERSHIP"
+p56_apt3="$("$REAL_MKTEMP" -d)"
+printf '# pre-list\ndeb [signed-by=%s/docker.asc arch=amd64] https://download.docker.com/linux/ubuntu jammy stable\n' "$p56_apt3" > "$p56_apt3/docker.list"
+p56_setup_sandbox
+p56_run_engine "$p56_osrel" "$p56_apt3"
+t "issue #56 case 3: mixed B setup exits 0" assert_eq "0" "$ENGINE_RC"
+t "issue #56 case 3: mixed B preserves pre-existing docker.list" \
+  bash -c 'grep -q "# pre-list" "$1"' _ "$p56_apt3/docker.list"
+t "issue #56 case 3: mixed B creates docker.asc" \
+  bash -c '[[ -f "$1" ]]' _ "$p56_apt3/docker.asc"
+t "issue #56 case 3: manifest records APT_LIST_PRESENT=1" manifest_has "APT_LIST_PRESENT=1"
+t "issue #56 case 3: manifest records APT_KEYRING_PRESENT=0" manifest_has "APT_KEYRING_PRESENT=0"
+t "issue #56 case 3: manifest records MUTATED_APT_LIST=0" manifest_has "MUTATED_APT_LIST=0"
+t "issue #56 case 3: manifest records MUTATED_APT_KEYRING=1" manifest_has "MUTATED_APT_KEYRING=1"
+t "issue #56 case 3: manifest records MUTATED_APT_REPO=1" manifest_has "MUTATED_APT_REPO=1"
+
+OWN_APT_LIST="$p56_apt3/docker.list" OWN_APT_KEYRING="$p56_apt3/docker.asc" own_teardown_run --yes
+t "issue #56 case 3: mixed B teardown exits 0" assert_eq "0" "$TD_RC"
+t "issue #56 case 3: mixed B teardown removes Stoke-created docker.asc" \
+  bash -c '[[ ! -e "$1" ]]' _ "$p56_apt3/docker.asc"
+t "issue #56 case 3: mixed B teardown preserves pre-existing docker.list" \
+  bash -c '[[ -f "$1" ]] && grep -q "# pre-list" "$1"' _ "$p56_apt3/docker.list"
+"$REAL_RM" -rf "$p56_apt3"
+
+# Case 4: Pre-existing incompatible APT_KEYRING refused loudly
+"$REAL_RM" -f "$OWNERSHIP"
+p56_apt4="$("$REAL_MKTEMP" -d)"
+printf '# foreign-key\nOTHER_KEY\n' > "$p56_apt4/docker.asc"
+p56_setup_sandbox
+p56_run_engine "$p56_osrel" "$p56_apt4"
+t "issue #56 case 4: incompatible keyring exits 1" assert_eq "1" "$ENGINE_RC"
+t "issue #56 case 4: incompatible keyring refuses to overwrite" \
+  assert_contains "$ENGINE_OUT" "refusing to overwrite"
+t "issue #56 case 4: incompatible keyring left untouched" \
+  bash -c 'grep -q "# foreign-key" "$1"' _ "$p56_apt4/docker.asc"
+t "issue #56 case 4: docker.list not created on refusal" \
+  bash -c '[[ ! -e "$1" ]]' _ "$p56_apt4/docker.list"
+t "issue #56 case 4: docker-ce install not invoked" \
+  assert_eq "0" "$(grep -c 'apt-get install -y docker-ce' <<<"$(sandbox_calls)" || true)"
+t "issue #56 case 4: ownership record not created" \
+  bash -c '[[ ! -e "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$p56_apt4"
+
+# Case 5: Pre-existing incompatible APT_LIST refused loudly before touching keyring
+"$REAL_RM" -f "$OWNERSHIP"
+p56_apt5="$("$REAL_MKTEMP" -d)"
+printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/custom.asc] https://mirror.example.com/docker jammy stable\n' > "$p56_apt5/docker.list"
+p56_setup_sandbox
+p56_run_engine "$p56_osrel" "$p56_apt5"
+t "issue #56 case 5: incompatible list exits 1" assert_eq "1" "$ENGINE_RC"
+t "issue #56 case 5: incompatible list refuses to overwrite" \
+  assert_contains "$ENGINE_OUT" "refusing to overwrite"
+t "issue #56 case 5: incompatible list left untouched" \
+  bash -c 'grep -q "mirror.example.com" "$1"' _ "$p56_apt5/docker.list"
+t "issue #56 case 5: docker.asc not created on refusal" \
+  bash -c '[[ ! -e "$1" ]]' _ "$p56_apt5/docker.asc"
+t "issue #56 case 5: curl never invoked" \
+  assert_eq "0" "$(grep -c '^curl ' <<<"$(sandbox_calls)" || true)"
+t "issue #56 case 5: docker-ce install never invoked" \
+  assert_eq "0" "$(grep -c 'apt-get install -y docker-ce' <<<"$(sandbox_calls)" || true)"
+t "issue #56 case 5: ownership record not created" \
+  bash -c '[[ ! -e "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$p56_apt5"
+
+# Case 6: Mixed ownership A + externally modified Stoke-created APT_LIST
+"$REAL_RM" -f "$OWNERSHIP"
+p56_apt6="$("$REAL_MKTEMP" -d)"
+printf '# pre-keyring\nVALID_KEY\n' > "$p56_apt6/docker.asc"
+p56_setup_sandbox
+p56_run_engine "$p56_osrel" "$p56_apt6"
+printf '# user edit\n' >> "$p56_apt6/docker.list"
+OWN_APT_LIST="$p56_apt6/docker.list" OWN_APT_KEYRING="$p56_apt6/docker.asc" own_teardown_run --yes
+t "issue #56 case 6: teardown exits 0" assert_eq "0" "$TD_RC"
+t "issue #56 case 6: warns on externally modified list" assert_contains "$TD_OUT" "externally"
+t "issue #56 case 6: preserves pre-existing keyring" \
+  bash -c '[[ -f "$1" ]] && grep -q "# pre-keyring" "$1"' _ "$p56_apt6/docker.asc"
+t "issue #56 case 6: preserves externally modified list" \
+  bash -c '[[ -f "$1" ]] && grep -q "# user edit" "$1"' _ "$p56_apt6/docker.list"
+t "issue #56 case 6: retains ownership record" \
+  bash -c '[[ -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$p56_apt6" "$p56_osrel" "$OWNERSHIP"
+
 suite_done "ownership"
