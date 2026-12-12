@@ -337,4 +337,358 @@ no_groupdel_subset() { [[ "$(sandbox_calls)" != *"groupdel"* ]]; }
 t "subset ownership preserves pre-existing docker group" no_groupdel_subset
 t "subset ownership removes kit-added user membership" assert_contains "$(sandbox_calls)" "gpasswd -d"
 
+# --- Issue #58: partial APT package failure tracking & ambiguity recovery -------
+
+# Case 1: APT fails partway through after mutating some packages while a pre-existing package exists
+"$REAL_RM" -f "$OWNERSHIP"
+p58_apt="$("$REAL_MKTEMP" -d)"
+p58_osrel="$("$REAL_MKTEMP")"
+p58_pkgdb="$("$REAL_MKTEMP")"
+p58_intent="$("$REAL_MKTEMP" -d)/intent-seen"
+printf 'ID=ubuntu\nVERSION_CODENAME=jammy\n' > "$p58_osrel"
+printf 'containerd.io=install ok installed\n' > "$p58_pkgdb"
+
+sandbox_new
+sandbox_path
+stub_cmd uname "$WSL2_REL"
+sudo_stub
+cat > "$SB_BIN/apt-get" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "apt-get \$*" >> "\$STUB_LOG"
+for a in "\$@"; do
+  if [[ "\$a" == "docker-ce" ]]; then
+    if [[ -f "$OWNERSHIP" ]] && grep -q '^PACKAGES_INTENT=1$' "$OWNERSHIP" && grep -q '^MUTATED_PACKAGES=1$' "$OWNERSHIP"; then
+      printf 'yes\n' > "$p58_intent"
+    fi
+    printf 'docker-ce-cli=install ok installed\n' >> "$p58_pkgdb"
+    printf 'docker-ce=install ok half-installed\n' >> "$p58_pkgdb"
+    exit 1
+  fi
+done
+exit 0
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/apt-get"
+cat > "$SB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "curl $*" >> "$STUB_LOG"
+out=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$a"; break; fi
+  prev="$a"
+done
+if [[ -n "$out" ]]; then printf 'KEYDATA\n' > "$out"; fi
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/curl"
+stub_cmd gpg "$VALID_GPG_FPR"
+cat > "$SB_BIN/install" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "install \$*" >> "\$STUB_LOG"
+exec "$REAL_INSTALL" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/install"
+stub_cmd chmod ''
+stub_cmd dpkg 'amd64'
+stub_cmd systemctl 'running'
+stub_cmd groupadd ''
+stub_cmd usermod ''
+cat > "$SB_BIN/tee" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "tee \$*" >> "\$STUB_LOG"
+exec "$REAL_TEE" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/tee"
+cat > "$SB_BIN/dpkg-query" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "dpkg-query \$*" >> "\$STUB_LOG"
+pkg="\${*: -1}"
+line="\$(grep -E "^\${pkg}=" "$p58_pkgdb" | tail -1 || true)"
+if [[ -n "\$line" ]]; then
+  printf '%s\n' "\${line#*=}"
+  exit 0
+fi
+printf 'dpkg-query: no packages found matching %s\n' "\$pkg" >&2
+exit 1
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/dpkg-query"
+stub_cmd getent '' 1
+stub_cmd id 'kitrunner'
+
+ENGINE_OUT="$( ( export KIT_OS_RELEASE_FILE="$p58_osrel"
+                 export KIT_APT_LIST="$p58_apt/docker.list"
+                 export KIT_APT_KEYRING="$p58_apt/docker.asc"
+                 export KIT_WSL_CONF="$p58_apt/wsl.conf"
+                 export SUDO_USER=kitrunner
+                 bash "$ENGINE" --yes </dev/null ) 2>&1 3>&1 )"
+ENGINE_RC=$?
+
+t "issue #58: partial apt failure exits non-zero" bash -c '[[ "$1" -ne 0 ]]' _ "$ENGINE_RC"
+t "issue #58: records package intent before APT mutates packages" bash -c '[[ -f "$1" ]]' _ "$p58_intent"
+t "issue #58: partial apt failure records SETUP_STATE=partial" manifest_has "SETUP_STATE=partial"
+t "issue #58: partial apt failure records PACKAGES_INTENT=1" manifest_has "PACKAGES_INTENT=1"
+t "issue #58: partial apt failure records MUTATED_PACKAGES=1" manifest_has "MUTATED_PACKAGES=1"
+t "issue #58: partial apt failure records PACKAGES_STATE=partial" manifest_has "PACKAGES_STATE=partial"
+t "issue #58: snapshot preserves pre-existing containerd.io" manifest_has "PKG_CONTAINERD_IO_PRESENT=1"
+t "issue #58: snapshot records docker-ce absent" manifest_has "PKG_DOCKER_CE_PRESENT=0"
+t "issue #58: snapshot records docker-ce-cli absent" manifest_has "PKG_DOCKER_CE_CLI_PRESENT=0"
+
+sandbox_new
+sandbox_path
+stub_cmd uname "$WSL2_REL"
+sudo_stub
+for c in systemctl apt-get docker gpasswd groupdel cp rmdir du; do stub_cmd "$c" ''; done
+cat > "$SB_BIN/dpkg-query" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "dpkg-query \$*" >> "\$STUB_LOG"
+pkg="\${*: -1}"
+line="\$(grep -E "^\${pkg}=" "$p58_pkgdb" | tail -1 || true)"
+if [[ -n "\$line" ]]; then
+  printf '%s\n' "\${line#*=}"
+  exit 0
+fi
+printf 'dpkg-query: no packages found matching %s\n' "\$pkg" >&2
+exit 1
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/dpkg-query"
+stub_cmd getent '' 1
+stub_cmd id 'kitrunner'
+cat > "$SB_BIN/rm" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "rm \$*" >> "\$STUB_LOG"
+exec "$REAL_RM" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/rm"
+TD_OUT="$( ( export HOME="$SUITE_HOME"
+            export KIT_WSLCONFIG="$SUITE_HOME/.wslconfig"
+            export KIT_DOCKER_DATA_ROOT="$SUITE_HOME/docker-data"
+            export KIT_TCP_DROPIN="$SUITE_HOME/kit-tcp.conf"
+            export KIT_APT_LIST="$p58_apt/docker.list"
+            export KIT_APT_KEYRING="$p58_apt/docker.asc"
+            bash "$TEARDOWN" --yes </dev/null ) 2>&1 3>&1 )"
+TD_RC=$?
+
+t "issue #58: teardown after partial pkg mutation exits 0" assert_eq "0" "$TD_RC"
+t "issue #58: teardown purges half-installed docker-ce and installed docker-ce-cli" \
+  assert_contains "$(sandbox_calls)" "apt-get purge -y docker-ce docker-ce-cli"
+p58_no_preexisting_purge() {
+  local purge_lines
+  purge_lines="$(grep 'apt-get purge' <<<"$(sandbox_calls)" || true)"
+  [[ "$purge_lines" != *"containerd.io"* && "$purge_lines" != *"docker-buildx-plugin"* && "$purge_lines" != *"docker-compose-plugin"* ]]
+}
+t "issue #58: teardown preserves pre-existing containerd.io and absent plugins" p58_no_preexisting_purge
+t "issue #58: teardown removes APT files after partial pkg failure" \
+  bash -c '[[ ! -e "$1" && ! -e "$2" ]]' _ "$p58_apt/docker.list" "$p58_apt/docker.asc"
+t "issue #58: teardown removes ownership record after clean partial recovery" \
+  bash -c '[[ ! -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$p58_apt" "$p58_osrel" "$p58_pkgdb" "$(dirname "$p58_intent")"
+
+# Case 2: interrupted in_progress manifest (crash before on_exit reconciled)
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=in_progress
+DOCKER_CE_PRESENT=0
+PKG_DOCKER_CE_PRESENT=0
+PKG_DOCKER_CE_CLI_PRESENT=0
+PKG_CONTAINERD_IO_PRESENT=1
+PKG_DOCKER_BUILDX_PRESENT=0
+PKG_DOCKER_COMPOSE_PRESENT=0
+SERVICE_DOCKER_ENABLED=1
+GROUP_PRESENT=1
+USER_IN_GROUP=1
+APT_REPO_PRESENT=1
+APT_LIST_PRESENT=1
+APT_KEYRING_PRESENT=1
+MUTATED_APT_REPO=0
+MUTATED_PACKAGES=1
+PACKAGES_INTENT=1
+PACKAGES_STATE=in_progress
+MUTATED_SERVICE=0
+MUTATED_GROUP=0
+MUTATED_USER_GROUP=0
+TARGET_USER=kitrunner
+EOF
+p58_pkgdb2="$("$REAL_MKTEMP")"
+printf 'containerd.io=install ok installed\ndocker-ce-cli=install ok unpacked\n' > "$p58_pkgdb2"
+sandbox_new
+sandbox_path
+stub_cmd uname "$WSL2_REL"
+sudo_stub
+for c in systemctl apt-get docker gpasswd groupdel cp rmdir du; do stub_cmd "$c" ''; done
+cat > "$SB_BIN/dpkg-query" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "dpkg-query \$*" >> "\$STUB_LOG"
+pkg="\${*: -1}"
+line="\$(grep -E "^\${pkg}=" "$p58_pkgdb2" | tail -1 || true)"
+if [[ -n "\$line" ]]; then
+  printf '%s\n' "\${line#*=}"
+  exit 0
+fi
+printf 'dpkg-query: no packages found matching %s\n' "\$pkg" >&2
+exit 1
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/dpkg-query"
+stub_cmd getent '' 1
+stub_cmd id 'kitrunner'
+cat > "$SB_BIN/rm" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "rm \$*" >> "\$STUB_LOG"
+exec "$REAL_RM" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/rm"
+TD_OUT="$( ( export HOME="$SUITE_HOME"
+            export KIT_WSLCONFIG="$SUITE_HOME/.wslconfig"
+            export KIT_DOCKER_DATA_ROOT="$SUITE_HOME/docker-data"
+            export KIT_TCP_DROPIN="$SUITE_HOME/kit-tcp.conf"
+            export KIT_APT_LIST="$SUITE_HOME/docker.list"
+            export KIT_APT_KEYRING="$SUITE_HOME/docker.asc"
+            bash "$TEARDOWN" --yes </dev/null ) 2>&1 3>&1 )"
+TD_RC=$?
+t "issue #58: in_progress recovery exits 0" assert_eq "0" "$TD_RC"
+t "issue #58: in_progress recovery purges unpacked docker-ce-cli" \
+  assert_contains "$(sandbox_calls)" "apt-get purge -y docker-ce-cli"
+p58_no_containerd_purge() {
+  local purge_lines
+  purge_lines="$(grep 'apt-get purge' <<<"$(sandbox_calls)" || true)"
+  [[ "$purge_lines" != *"containerd.io"* ]]
+}
+t "issue #58: in_progress recovery preserves pre-existing containerd.io" p58_no_containerd_purge
+t "issue #58: in_progress recovery removes ownership record" bash -c '[[ ! -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -f "$p58_pkgdb2"
+
+# Case 3: ambiguous post-failure state (dpkg-query errors rc=2) preserves packages and retains record
+"$REAL_RM" -f "$OWNERSHIP"
+p58_apt3="$("$REAL_MKTEMP" -d)"
+p58_osrel3="$("$REAL_MKTEMP")"
+p58_break="$("$REAL_MKTEMP" -d)/break-dpkg"
+printf 'ID=ubuntu\nVERSION_CODENAME=jammy\n' > "$p58_osrel3"
+
+sandbox_new
+sandbox_path
+stub_cmd uname "$WSL2_REL"
+sudo_stub
+cat > "$SB_BIN/apt-get" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "apt-get \$*" >> "\$STUB_LOG"
+for a in "\$@"; do
+  if [[ "\$a" == "docker-ce" ]]; then
+    printf 'broken\n' > "$p58_break"
+    exit 1
+  fi
+done
+exit 0
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/apt-get"
+cat > "$SB_BIN/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "curl $*" >> "$STUB_LOG"
+out=""; prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-o" ]]; then out="$a"; break; fi
+  prev="$a"
+done
+if [[ -n "$out" ]]; then printf 'KEYDATA\n' > "$out"; fi
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/curl"
+stub_cmd gpg "$VALID_GPG_FPR"
+cat > "$SB_BIN/install" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "install \$*" >> "\$STUB_LOG"
+exec "$REAL_INSTALL" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/install"
+stub_cmd chmod ''
+stub_cmd dpkg 'amd64'
+stub_cmd systemctl 'running'
+stub_cmd groupadd ''
+stub_cmd usermod ''
+cat > "$SB_BIN/tee" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "tee \$*" >> "\$STUB_LOG"
+exec "$REAL_TEE" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/tee"
+cat > "$SB_BIN/dpkg-query" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "dpkg-query \$*" >> "\$STUB_LOG"
+if [[ -f "$p58_break" ]]; then
+  printf 'dpkg-query: error: status db corrupt\n' >&2
+  exit 2
+fi
+exit 1
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/dpkg-query"
+stub_cmd getent '' 1
+stub_cmd id 'kitrunner'
+
+ENGINE_OUT="$( ( export KIT_OS_RELEASE_FILE="$p58_osrel3"
+                 export KIT_APT_LIST="$p58_apt3/docker.list"
+                 export KIT_APT_KEYRING="$p58_apt3/docker.asc"
+                 export KIT_WSL_CONF="$p58_apt3/wsl.conf"
+                 export SUDO_USER=kitrunner
+                 bash "$ENGINE" --yes </dev/null ) 2>&1 3>&1 )"
+ENGINE_RC=$?
+t "issue #58: ambiguous apt failure exits non-zero" bash -c '[[ "$1" -ne 0 ]]' _ "$ENGINE_RC"
+t "issue #58: ambiguous apt failure records SETUP_STATE=partial" manifest_has "SETUP_STATE=partial"
+t "issue #58: ambiguous apt failure records PACKAGES_INTENT=1" manifest_has "PACKAGES_INTENT=1"
+t "issue #58: ambiguous apt failure records MUTATED_PACKAGES=1" manifest_has "MUTATED_PACKAGES=1"
+t "issue #58: ambiguous apt failure records PACKAGES_STATE=ambiguous" manifest_has "PACKAGES_STATE=ambiguous"
+
+sandbox_new
+sandbox_path
+stub_cmd uname "$WSL2_REL"
+sudo_stub
+for c in systemctl apt-get docker gpasswd groupdel cp rmdir du; do stub_cmd "$c" ''; done
+cat > "$SB_BIN/dpkg-query" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "dpkg-query \$*" >> "\$STUB_LOG"
+if [[ -f "$p58_break" ]]; then
+  printf 'dpkg-query: error: status db corrupt\n' >&2
+  exit 2
+fi
+exit 1
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/dpkg-query"
+stub_cmd getent '' 1
+stub_cmd id 'kitrunner'
+cat > "$SB_BIN/rm" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "rm \$*" >> "\$STUB_LOG"
+exec "$REAL_RM" "\$@"
+EOF
+"$REAL_CHMOD" +x "$SB_BIN/rm"
+TD_OUT="$( ( export HOME="$SUITE_HOME"
+            export KIT_WSLCONFIG="$SUITE_HOME/.wslconfig"
+            export KIT_DOCKER_DATA_ROOT="$SUITE_HOME/docker-data"
+            export KIT_TCP_DROPIN="$SUITE_HOME/kit-tcp.conf"
+            export KIT_APT_LIST="$p58_apt3/docker.list"
+            export KIT_APT_KEYRING="$p58_apt3/docker.asc"
+            bash "$TEARDOWN" --yes </dev/null ) 2>&1 3>&1 )"
+TD_RC=$?
+t "issue #58: ambiguous teardown exits 0 safely" assert_eq "0" "$TD_RC"
+p58_no_purge() { [[ "$(sandbox_calls)" != *"apt-get purge"* ]]; }
+t "issue #58: ambiguous teardown does not purge packages" p58_no_purge
+t "issue #58: ambiguous teardown warns of ambiguous state" assert_contains "$TD_OUT" "ambiguous"
+t "issue #58: ambiguous teardown retains ownership record" bash -c '[[ -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -rf "$p58_apt3" "$p58_osrel3" "$(dirname "$p58_break")" "$OWNERSHIP"
+
+# Case 4: partial manifest with missing PKG_*_PRESENT snapshot fields
+cat > "$OWNERSHIP" <<'EOF'
+KIT_OWNERSHIP_VERSION=2
+SETUP_STATE=partial
+DOCKER_CE_PRESENT=0
+GROUP_PRESENT=1
+USER_IN_GROUP=1
+SERVICE_DOCKER_ENABLED=1
+APT_REPO_PRESENT=1
+MUTATED_PACKAGES=1
+PACKAGES_INTENT=1
+PACKAGES_STATE=partial
+TARGET_USER=kitrunner
+EOF
+own_teardown_run --yes
+t "issue #58: missing snapshot fields exits 0 safely" assert_eq "0" "$TD_RC"
+t "issue #58: missing snapshot fields does not purge packages" p58_no_purge
+t "issue #58: missing snapshot fields warns of ambiguous state" assert_contains "$TD_OUT" "ambiguous"
+t "issue #58: missing snapshot fields retains ownership record" bash -c '[[ -f "$1" ]]' _ "$OWNERSHIP"
+"$REAL_RM" -f "$OWNERSHIP"
+
 suite_done "ownership"

@@ -106,6 +106,31 @@ kit_pkg_installed() {
   [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" == *"install ok installed"* ]]
 }
 
+kit_pkg_state() {
+  local pkg="$1" out rc
+  if ! command -v dpkg-query >/dev/null 2>&1; then
+    printf 'unknown\n'
+    return 0
+  fi
+  if out="$(dpkg-query -W -f='${Status}' "$pkg" 2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    case "$out" in
+      ""|*"not-installed") printf 'absent\n' ;;
+      *"installed"*|*"unpacked"*|*"half-configured"*|*"triggers-"*|*"config-files"*)
+        printf 'present\n' ;;
+      *) printf 'unknown\n' ;;
+    esac
+  elif [[ "$rc" -eq 1 && ( -z "$out" || "$out" == *"no packages found"* ) ]]; then
+    printf 'absent\n'
+  else
+    printf 'unknown\n'
+  fi
+}
+
 kit_wslconf_has_systemd() {
   grep -qsE '^[[:space:]]*systemd[[:space:]]*=[[:space:]]*true([[:space:]]*(#.*)?)?$' "$WSL_CONF" 2>/dev/null
 }
@@ -152,6 +177,8 @@ WSLCONF_SYSTEMD=0; kit_wslconf_has_systemd && WSLCONF_SYSTEMD=1
 # Progress flags for the current/resumed installation.
 MUTATED_APT_REPO=0
 MUTATED_PACKAGES=0
+PACKAGES_INTENT=0
+PACKAGES_STATE=""
 MUTATED_WSLCONF=0
 MUTATED_SERVICE=0
 MUTATED_GROUP=0
@@ -193,6 +220,8 @@ if [[ -f "$OWNERSHIP" ]]; then
         TARGET_USER)                 TARGET_USER="$v" ;;
         MUTATED_APT_REPO)            MUTATED_APT_REPO="$v" ;;
         MUTATED_PACKAGES)            MUTATED_PACKAGES="$v" ;;
+        PACKAGES_INTENT)             PACKAGES_INTENT="$v" ;;
+        PACKAGES_STATE)              PACKAGES_STATE="$v" ;;
         MUTATED_WSLCONF)             MUTATED_WSLCONF="$v" ;;
         MUTATED_SERVICE)             MUTATED_SERVICE="$v" ;;
         MUTATED_GROUP)               MUTATED_GROUP="$v" ;;
@@ -233,6 +262,8 @@ WSLCONF_SYSTEMD=$WSLCONF_SYSTEMD
 TARGET_USER=$TARGET_USER
 MUTATED_APT_REPO=$MUTATED_APT_REPO
 MUTATED_PACKAGES=$MUTATED_PACKAGES
+PACKAGES_INTENT=$PACKAGES_INTENT
+PACKAGES_STATE=$PACKAGES_STATE
 MUTATED_WSLCONF=$MUTATED_WSLCONF
 MUTATED_SERVICE=$MUTATED_SERVICE
 MUTATED_GROUP=$MUTATED_GROUP
@@ -248,12 +279,46 @@ stage_dir=""
 CONSENT_GRANTED=0
 SETUP_FINISHED=0
 
+reconcile_package_state() {
+  local any_changed=0 any_ambiguous=0 st pair pkg pre
+  local -a pairs=(
+    "docker-ce:$PKG_DOCKER_CE_PRESENT"
+    "docker-ce-cli:$PKG_DOCKER_CE_CLI_PRESENT"
+    "containerd.io:$PKG_CONTAINERD_IO_PRESENT"
+    "docker-buildx-plugin:$PKG_DOCKER_BUILDX_PRESENT"
+    "docker-compose-plugin:$PKG_DOCKER_COMPOSE_PRESENT"
+  )
+  for pair in "${pairs[@]}"; do
+    pkg="${pair%%:*}"
+    pre="${pair#*:}"
+    st="$(kit_pkg_state "$pkg")"
+    if [[ "$st" == "unknown" ]]; then
+      any_ambiguous=1
+    elif [[ "$pre" != 1 && "$st" == "present" ]]; then
+      any_changed=1
+    fi
+  done
+  if [[ "$any_ambiguous" == 1 ]]; then
+    MUTATED_PACKAGES=1
+    PACKAGES_STATE="ambiguous"
+  elif [[ "$any_changed" == 1 ]]; then
+    MUTATED_PACKAGES=1
+    PACKAGES_STATE="partial"
+  else
+    MUTATED_PACKAGES=0
+    PACKAGES_STATE="clean"
+  fi
+}
+
 on_exit() {
   local rc=$?
   if [[ -n "$stage_dir" && -d "$stage_dir" ]]; then
     rm -rf -- "$stage_dir"
   fi
   if ! kit_is_dry_run && [[ "$CONSENT_GRANTED" == 1 && "$SETUP_FINISHED" != 1 && "$OWNERSHIP_LOCKED" != 1 ]]; then
+    if [[ "$PACKAGES_INTENT" == 1 && "$PACKAGES_STATE" == "in_progress" ]]; then
+      reconcile_package_state
+    fi
     if [[ "$MUTATED_APT_REPO" == 1 || "$MUTATED_PACKAGES" == 1 || "$MUTATED_WSLCONF" == 1 || "$MUTATED_SERVICE" == 1 || "$MUTATED_GROUP" == 1 || "$MUTATED_USER_GROUP" == 1 ]]; then
       write_ownership_manifest "partial" >/dev/null 2>&1 || true
       warn "Setup failed mid-run (exit $rc); partial ownership saved in $OWNERSHIP (run setup/teardown.sh to reverse completed steps)."
@@ -334,10 +399,17 @@ else
   kit_run sudo apt-get update
 
   info "Installing Docker Engine + buildx + compose plugin"
+  if ! kit_is_dry_run; then
+    PACKAGES_INTENT=1
+    MUTATED_PACKAGES=1
+    PACKAGES_STATE="in_progress"
+    write_ownership_manifest "in_progress"
+  fi
   kit_run sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y docker-ce docker-ce-cli containerd.io \
     docker-buildx-plugin docker-compose-plugin
   if ! kit_is_dry_run; then
     MUTATED_PACKAGES=1
+    PACKAGES_STATE="installed"
     write_ownership_manifest "in_progress"
   fi
 fi
