@@ -121,6 +121,8 @@ APT_LIST_SHA256=""
 APT_KEYRING_SHA256=""
 
 MUTATED_APT_REPO=""
+MUTATED_APT_LIST=""
+MUTATED_APT_KEYRING=""
 MUTATED_PACKAGES=""
 MUTATED_SERVICE=""
 MUTATED_GROUP=""
@@ -149,6 +151,8 @@ if [[ -f "$OWNERSHIP" ]]; then
       APT_LIST_SHA256)             APT_LIST_SHA256="$val" ;;
       APT_KEYRING_SHA256)          APT_KEYRING_SHA256="$val" ;;
       MUTATED_APT_REPO)            MUTATED_APT_REPO="$val" ;;
+      MUTATED_APT_LIST)            MUTATED_APT_LIST="$val" ;;
+      MUTATED_APT_KEYRING)         MUTATED_APT_KEYRING="$val" ;;
       MUTATED_PACKAGES)            MUTATED_PACKAGES="$val" ;;
       MUTATED_SERVICE)             MUTATED_SERVICE="$val" ;;
       MUTATED_GROUP)               MUTATED_GROUP="$val" ;;
@@ -193,8 +197,10 @@ if [[ "$OWNERSHIP_STATE" == "known" ]]; then
     OWN_USER=1
   fi
 
-  if [[ "$is_partial" == 0 || "$MUTATED_APT_REPO" == 1 ]]; then
-    [[ "${APT_LIST_PRESENT:-$APT_REPO_PRESENT}" != 1 ]]    && OWN_APT_LIST=1
+  if [[ "$is_partial" == 0 || "${MUTATED_APT_LIST:-$MUTATED_APT_REPO}" == 1 ]]; then
+    [[ "${APT_LIST_PRESENT:-$APT_REPO_PRESENT}" != 1 ]] && OWN_APT_LIST=1
+  fi
+  if [[ "$is_partial" == 0 || "${MUTATED_APT_KEYRING:-$MUTATED_APT_REPO}" == 1 ]]; then
     [[ "${APT_KEYRING_PRESENT:-$APT_REPO_PRESENT}" != 1 ]] && OWN_APT_KEYRING=1
   fi
 else
