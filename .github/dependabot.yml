@@ -7,6 +7,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # init/analyze/upload-sarif refuse to run on mixed versions - bump together
+    groups:
+      codeql-action:
+        patterns: ["github/codeql-action/*"]
 
   - package-ecosystem: docker
     directory: /templates
