@@ -52,8 +52,8 @@ all_alpine_pinned() {
   ! grep -Eq '^FROM alpine:[^@ ]+([[:space:]]|$)' "$GENERIC_DF"
 }
 t "templates/Dockerfile pins every FROM alpine stage by digest" all_alpine_pinned
-t "templates/Dockerfile uses alpine:3.24@sha256" \
-  assert_contains "$df_txt" "FROM alpine:3.24@sha256:"
+t "templates/Dockerfile uses alpine:3.25@sha256" \
+  assert_contains "$df_txt" "FROM alpine:3.25@sha256:"
 t "templates/Dockerfile runs final stage as numeric non-root USER" \
   assert_contains "$df_txt" "USER 65534:65534"
 
