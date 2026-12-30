@@ -105,8 +105,10 @@ if [[ -n "$CUSTOM_BUILDER" && ! "$CUSTOM_BUILDER" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*
   exit 1
 fi
 
-VERIFY_ALPINE_IMAGE="alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
-VERIFY_REGISTRY_IMAGE="registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+# Dependabot does not read this script: keep both pins equal to templates/Dockerfile
+# and cache-stack/docker-compose.registry.yml (tests/test-verify.sh enforces it).
+VERIFY_ALPINE_IMAGE="alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc"
+VERIFY_REGISTRY_IMAGE="registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586"
 STEP_MARKER="STOKE_VERIFY_STEP_OK"
 
 FAILURES=0

@@ -50,6 +50,7 @@ All notable changes to stoke. Format follows
 - Reconciled `SECURITY.md` (added direct private reporting URL, SLAs, threat model, and release verification commands), completed Contributor Covenant v2.1 Enforcement Guidelines in `CODE_OF_CONDUCT.md`, and updated repo/CI hygiene files
 - Bumped pinned `rust:1-alpine` base digest in `templates/rust/Dockerfile` (#43)
 - Bumped the digest-pinned `alpine` base from 3.24 to 3.25 in `templates/Dockerfile` and `templates/rust/Dockerfile` (#67)
+- Aligned the `alpine` and `registry` pins in `setup/verify.sh` with `templates/` and `cache-stack/`, and added a contract test that keeps them equal, since Dependabot does not read that script (#80)
 
 ### Fixed
 

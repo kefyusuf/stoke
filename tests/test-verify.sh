@@ -92,7 +92,7 @@ case "\${1:-}" in
           "$REAL_CAT" "\$ctx/marker" > "\$STATE_DIR/marker"
         fi
         printf '#1 [internal] load build definition from Dockerfile\n'
-        printf '#2 [internal] load metadata for docker.io/library/alpine:3.24\n'
+        printf '#2 [internal] load metadata for docker.io/library/alpine:3.25\n'
         printf '#2 CACHED\n'
         printf '#4 [stage-0 2/3] COPY marker /marker\n'
         printf '#5 [stage-0 3/3] RUN set -eu; cat /marker > /out.txt; echo "STOKE_VERIFY_STEP_OK" >> /out.txt\n'
@@ -284,6 +284,14 @@ t "verify.sh pins alpine image by @sha256 digest" has_pinned_alpine
 t "verify.sh pins registry image by @sha256 digest" has_pinned_registry
 t "verify.sh has no unpinned alpine:3.20" no_unpinned_alpine
 t "verify.sh has no unpinned registry:2" no_unpinned_registry
+
+# Dependabot bumps the templates and cache-stack but cannot see verify.sh.
+template_alpine="$(awk '/^FROM alpine:/ { print $2; exit }' "$REPO_ROOT/templates/Dockerfile")"
+stack_registry="$(awk '/^[[:space:]]*image:/ { print $2; exit }' "$REPO_ROOT/cache-stack/docker-compose.registry.yml")"
+t "verify.sh alpine pin matches templates/Dockerfile" \
+  grep -qxF "VERIFY_ALPINE_IMAGE=\"$template_alpine\"" "$VERIFY"
+t "verify.sh registry pin matches cache-stack" \
+  grep -qxF "VERIFY_REGISTRY_IMAGE=\"$stack_registry\"" "$VERIFY"
 
 # --- docs contract for historical evidence vs live cross-machine proof -----------
 
