@@ -8,7 +8,7 @@ crate that already has `Cargo.toml`/`Cargo.lock`).
 
 | File | Role |
 |---|---|
-| `Dockerfile` | `base → deps (dummy crate) → dev/build → prod` — compiled deps stay in the image layer (`mode=max` exports them), `cargo-registry`/`cargo-git` use `sharing=locked` cache mounts, `cargo build --release --locked`, musl static binary, `USER 65534:65534` on `alpine:3.24` with `/healthz` |
+| `Dockerfile` | `base → deps (dummy crate) → dev/build → prod` — compiled deps stay in the image layer (`mode=max` exports them), `cargo-registry`/`cargo-git` use `sharing=locked` cache mounts, `cargo build --release --locked`, musl static binary, `USER 65534:65534` on `alpine:3.25` with `/healthz` |
 | `docker-compose.yml` | `dev` with bind mount + persisted target/registry volumes; `prod` under a profile |
 | `.dockerignore` | Keeps `target/`, `.git`, and secrets out of the context |
 | `Cargo.toml`, `Cargo.lock`, `src/main.rs` | Minimal runnable demo using `tiny_http` + `ctrlc` graceful shutdown (`[profile.release] strip = true`) — demo-only HTTP server; swap `tiny_http` for `axum`/`hyper`/`actix-web` in production |
