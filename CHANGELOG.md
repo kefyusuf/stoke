@@ -49,9 +49,11 @@ All notable changes to stoke. Format follows
 - Release workflow (`release.yml`) enforces a pre-release `verify` gate (including exact-commit green `ci-ok` check-run verification via `checks: read`, tag-to-commit identity, `sha256sum -c`, and published-release overwrite protection) and publishes atomically via `--draft` after build-provenance attestation; `docs/releasing*.md` now carry a revision-bound release evidence checklist and `GO / HOLD / PIVOT` decision gate (#47)
 - Reconciled `SECURITY.md` (added direct private reporting URL, SLAs, threat model, and release verification commands), completed Contributor Covenant v2.1 Enforcement Guidelines in `CODE_OF_CONDUCT.md`, and updated repo/CI hygiene files
 - Bumped pinned `rust:1-alpine` base digest in `templates/rust/Dockerfile` (#43)
+- Bumped the digest-pinned `alpine` base from 3.24 to 3.25 in `templates/Dockerfile` and `templates/rust/Dockerfile` (#67)
 
 ### Fixed
 
+- Bumped `github/codeql-action` `init`, `analyze` and `upload-sarif` to 4.39.7 together and grouped them in `.github/dependabot.yml`; CodeQL rejects mixed versions, so the separate bumps could not pass (#73)
 - Replaced unpinned `npm install -g pnpm@9.15.0` in `templates/node-ts/Dockerfile` with SHA-256-verified tarball installation (`PNPM_SHA256`, `sha256sum -c`), resolving OpenSSF Scorecard `PinnedDependenciesID` alert #19 (#48)
 - Fixed `.env` precedence, input validation, and `--` arg handling in `templates/build.sh` and `templates/build.ps1`
 - Fixed template healthchecks, graceful shutdown (`SIGTERM`/`SIGINT`), non-root numeric `USER`, and stale lockfiles
