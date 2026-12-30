@@ -53,6 +53,7 @@ All notable changes to stoke. Format follows
 
 ### Fixed
 
+- Bumped `github/codeql-action` `init`, `analyze` and `upload-sarif` to 4.39.7 together and grouped them in `.github/dependabot.yml`; CodeQL rejects mixed versions, so the separate bumps could not pass (#73)
 - Replaced unpinned `npm install -g pnpm@9.15.0` in `templates/node-ts/Dockerfile` with SHA-256-verified tarball installation (`PNPM_SHA256`, `sha256sum -c`), resolving OpenSSF Scorecard `PinnedDependenciesID` alert #19 (#48)
 - Fixed `.env` precedence, input validation, and `--` arg handling in `templates/build.sh` and `templates/build.ps1`
 - Fixed template healthchecks, graceful shutdown (`SIGTERM`/`SIGINT`), non-root numeric `USER`, and stale lockfiles
