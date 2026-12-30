@@ -53,7 +53,7 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharin
 # --- prod: alpine + static binary, non-root ---------------------------------------
 # Pinned (supply-chain hardening): bump tag+digest together via
 # `docker buildx imagetools inspect alpine:3.25`.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS prod
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS prod
 # Keep current Alpine security updates instead of brittle patch pins on rolling repos.
 # hadolint ignore=DL3018
 RUN apk add --no-cache ca-certificates
