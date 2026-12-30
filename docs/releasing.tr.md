@@ -32,7 +32,7 @@ Yeni bir `vX.Y.Z` tag'i push etmeden önce hedef commit SHA'sını (`<TAG_SHA>`)
 
 - **Node.js / TypeScript:** `node:26-alpine` (digest sabitli), TypeScript `7.x`, `pnpm@9.15.0` (SHA-256 doğrulamalı tarball)
 - **Go:** `golang:1-alpine` (digest sabitli), Go `1.24+` (`scratch` prod aşaması)
-- **Rust:** `rust:1-alpine` (digest sabitli), `alpine:3.24` prod aşaması
+- **Rust:** `rust:1-alpine` (digest sabitli), `alpine:3.25` prod aşaması
 - **Cache stack:** `registry:3` (digest sabitli), salt-okunur proxy mirror (`127.0.0.1:5001`) + yerel cache registry (`127.0.0.1:5000`)
 
 ## Sürüm Hazırlık Karar Kapısı (`GO / HOLD / PIVOT`)

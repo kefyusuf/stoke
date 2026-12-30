@@ -90,6 +90,11 @@ if [[ -f "$CQL" ]]; then
   t "codeql.yml analyzes go" grep -q 'language: go' "$CQL"
 fi
 
+one_codeql_action_sha() {
+  [[ "$(grep -hoE 'github/codeql-action/[a-z-]+@[0-9a-f]{40}' "$WF_DIR"/*.yml | cut -d@ -f2 | sort -u | wc -l)" -eq 1 ]]
+}
+t "workflows pin every codeql-action step to one SHA" one_codeql_action_sha
+
 # --- dependabot.yml: ecosystem coverage ---------------------------------------
 
 dep_txt="$(<"$DEP")"
@@ -97,5 +102,6 @@ for eco in "github-actions" "docker" "npm" "cargo" "gomod" "docker-compose"; do
   t "dependabot.yml covers $eco ecosystem" assert_contains "$dep_txt" "package-ecosystem: $eco"
 done
 t "dependabot.yml covers /cache-stack" assert_contains "$dep_txt" "directory: /cache-stack"
+t "dependabot.yml groups codeql-action bumps" assert_contains "$dep_txt" 'patterns: ["github/codeql-action/*"]'
 
 suite_done "workflows-hardening"
