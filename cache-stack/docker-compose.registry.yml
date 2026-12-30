@@ -14,7 +14,7 @@ services:
   registry:
     # Pinned (supply-chain hardening): bump tag+digest together via
     # `docker buildx imagetools inspect registry:3`.
-    image: registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+    image: registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
     container_name: kit-cache-registry
     environment:
       REGISTRY_STORAGE_DELETE_ENABLED: "true"
