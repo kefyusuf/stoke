@@ -32,7 +32,7 @@ Before pushing a new `vX.Y.Z` tag, verify and record the exact target commit SHA
 
 - **Node.js / TypeScript:** `node:26-alpine` (digest-pinned), TypeScript `7.x`, `pnpm@9.15.0` (SHA-256-verified tarball)
 - **Go:** `golang:1-alpine` (digest-pinned), Go `1.24+` (`scratch` prod stage)
-- **Rust:** `rust:1-alpine` (digest-pinned), `alpine:3.24` prod stage
+- **Rust:** `rust:1-alpine` (digest-pinned), `alpine:3.25` prod stage
 - **Cache stack:** `registry:3` (digest-pinned), read-only proxy mirror (`127.0.0.1:5001`) + local cache registry (`127.0.0.1:5000`)
 
 ## Release Readiness Decision Gate (`GO / HOLD / PIVOT`)

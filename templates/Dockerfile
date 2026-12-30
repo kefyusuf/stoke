@@ -11,7 +11,7 @@
 
 # --- Stage 1: dependencies ----------------------------------------------------
 # Pinned (supply-chain hardening): bump tag+digest together via
-# `docker buildx imagetools inspect alpine:3.24`.
+# `docker buildx imagetools inspect alpine:3.25`.
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS deps
 WORKDIR /src
 

@@ -49,6 +49,7 @@ All notable changes to stoke. Format follows
 - Release workflow (`release.yml`) enforces a pre-release `verify` gate (including exact-commit green `ci-ok` check-run verification via `checks: read`, tag-to-commit identity, `sha256sum -c`, and published-release overwrite protection) and publishes atomically via `--draft` after build-provenance attestation; `docs/releasing*.md` now carry a revision-bound release evidence checklist and `GO / HOLD / PIVOT` decision gate (#47)
 - Reconciled `SECURITY.md` (added direct private reporting URL, SLAs, threat model, and release verification commands), completed Contributor Covenant v2.1 Enforcement Guidelines in `CODE_OF_CONDUCT.md`, and updated repo/CI hygiene files
 - Bumped pinned `rust:1-alpine` base digest in `templates/rust/Dockerfile` (#43)
+- Bumped the digest-pinned `alpine` base from 3.24 to 3.25 in `templates/Dockerfile` and `templates/rust/Dockerfile` (#67)
 
 ### Fixed
 
